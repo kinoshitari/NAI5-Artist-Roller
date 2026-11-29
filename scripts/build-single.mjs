@@ -40,7 +40,7 @@ export async function buildSingle() {
   }
   const script = scripts[0].code.replace(/<\/script/gi, '<\\/script');
   const css = styles.map(a => String(a.source)).join('\n').replace(/<\/style/gi, '<\\/style');
-  const icon = await readFile(path.join(root, 'web/icon.svg'), 'utf8');
+  const icon = (await readFile(path.join(root, 'web/icon.svg'), 'utf8')).replace(/\r\n/g, '\n');
   const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
