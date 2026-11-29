@@ -1,3 +1,4 @@
+export { handleApiProxy } from "./api-proxy.mjs";
 import net from "node:net";
 import dns from "node:dns/promises";
 

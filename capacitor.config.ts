@@ -8,6 +8,7 @@ const config: CapacitorConfig = {
     androidScheme: "https",
   },
   android: {
+    loggingBehavior: "none",
     backgroundColor: "#15191d",
   },
 };

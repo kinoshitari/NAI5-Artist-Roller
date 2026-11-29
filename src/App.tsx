@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   Archive,
+  MessagesSquare,
+  LayoutDashboard,
   ChevronDown,
   ChevronUp,
   CircleHelp,
@@ -68,6 +70,7 @@ import {
 } from "./browser-io";
 import type { TextFile } from "./browser-io";
 import { FavoriteEditor } from "./FavoriteEditor";
+import { ChatWorkspace } from "./chat/ChatWorkspace";
 import { WebAppTools } from "./WebAppTools";
 import { addTagsToPool, editResultArtist } from "./manual-artists";
 import {
@@ -312,6 +315,7 @@ function TotalControls({
 }
 
 export default function App() {
+  const [chatOpen, setChatOpen] = useState(false), [chatMounted, setChatMounted] = useState(false);
   const [loaded] = useState(loadState),
     [state, setState] = useState(loaded.state),
     [storageError, setStorageError] = useState(loaded.error),
@@ -941,10 +945,14 @@ export default function App() {
   const error = actionError || outputError || feasible.error;
 
   return (
-    <div className="workbench">
+    <div className={chatOpen ? "workbench chat-open" : "workbench"}>
       <header className="topbar">
         <h1>NAI5 画师串</h1>
         <nav aria-label="工具">
+          <button className="chat-mode" aria-pressed={chatOpen} onClick={() => { setChatMounted(true); setChatOpen(!chatOpen); }}>
+            {chatOpen ? <LayoutDashboard size={16}/> : <MessagesSquare size={16}/>} {chatOpen ? "画师调配台" : "AI 聊天"}
+          </button>
+          {!chatOpen && <>
           <button
             className="icon-button"
             aria-label="数据来源"
@@ -980,8 +988,11 @@ export default function App() {
           {typeof __NAI5_PWA__ !== "undefined" && __NAI5_PWA__ && (
             <WebAppTools />
           )}
+          </>}
         </nav>
       </header>
+      {chatMounted && <ChatWorkspace visible={chatOpen} output={{ artists: out.artists, combined: out.combined, preset: out.quality }} />}
+      {!chatOpen && <>
       {storageError && (
         <div className="alert" role="alert">
           {storageError}
@@ -2038,6 +2049,7 @@ export default function App() {
           </button>
         </div>
       </div>
+      </>}
       {notice && (
         <div className="toast" role="status">
           {notice}

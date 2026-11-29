@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {handleProxyFetch} from './fetch-proxy.mjs';
+import {handleProxyFetch,handleApiProxy} from './fetch-proxy.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -10,6 +10,7 @@ const port = Number(process.env.PORT || 4173);
 if (!fs.existsSync(path.join(dist, 'index.html'))) throw new Error('请先运行 npm.cmd run build');
 const mime = {'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.ico':'image/x-icon'};
 const server = http.createServer((req,res)=>{
+  if(req.url==='/__nai5_api_proxy'){void handleApiProxy(req,res);return;}
   if(req.url?.startsWith('/__nai5_fetch')){void handleProxyFetch(req,res);return;}
   if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405);res.end();return;}
   if(req.url==='/__nai5_health'){res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify({app:'nai5-artist-roller',root,pid:process.pid,port}));return;}
