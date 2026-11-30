@@ -4,6 +4,32 @@ export interface Source {
   url: string;
   snippet: string;
 }
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  kind: "text" | "image" | "pdf";
+  mime: string;
+  size: number;
+}
+export interface AttachmentData {
+  file: ChatAttachment;
+  /** Decoded text or raw base64 for binary content. */
+  data: string;
+}
+export interface TokenUsage {
+  total?: number;
+  input?: number;
+  output?: number;
+  cached?: number;
+  cacheWrite?: number;
+  reasoning?: number;
+}
+export interface ReplyStats {
+  provider: string;
+  elapsedMs: number;
+  firstTextMs?: number;
+  usage?: TokenUsage;
+}
 export interface ChatNode {
   id: string;
   parentId: string | null;
@@ -13,7 +39,9 @@ export interface ChatNode {
   created: number;
   model?: string;
   sources?: Source[];
+  attachments?: ChatAttachment[];
   interrupted?: boolean;
+  stats?: ReplyStats;
 }
 export interface Branch {
   id: string;
@@ -38,6 +66,11 @@ export type ReasoningEffort =
   | "xhigh"
   | "max"
   | "ultra";
+export interface ChatModel {
+  id: string;
+  vision: boolean;
+  reasoningEffort?: ReasoningEffort;
+}
 export interface Provider {
   id: string;
   name: string;
@@ -45,12 +78,14 @@ export interface Provider {
   baseUrl: string;
   apiKey: string;
   model: string;
+  models?: ChatModel[];
   headers: string;
   temperature: string;
   topP: string;
   maxTokens: string;
   context: number;
   stream: boolean;
+  streamUsage?: boolean;
   reasoningEffort?: ReasoningEffort;
 }
 export type SearchKeyPick = "round-robin" | "order";

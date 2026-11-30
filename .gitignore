@@ -6,6 +6,10 @@ qa-results/
 .vite/
 .runtime/
 *.tsbuildinfo
+*.keystore
+*.jks
+*.p12
+*.dpapi
 data/raw/
 data/versions/
 release/*

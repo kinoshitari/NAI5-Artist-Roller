@@ -1,0 +1,55 @@
+import type { ChatModel, Provider } from "./types";
+
+// The original single model and its effort are also the active selection in v1 backups.
+export function providerModels(p: Provider): ChatModel[] {
+  if (p.models) return p.models;
+  return p.model.trim()
+    ? [
+        {
+          id: p.model.trim(),
+          vision: false,
+          reasoningEffort: p.reasoningEffort,
+        },
+      ]
+    : [];
+}
+
+export function activeModel(p: Provider) {
+  return providerModels(p).find((m) => m.id === p.model.trim());
+}
+
+export function selectModel(p: Provider, id: string): Provider {
+  const models = providerModels(p);
+  const model = models.find((m) => m.id === id);
+  return {
+    ...p,
+    models,
+    model: model?.id ?? "",
+    reasoningEffort: model?.reasoningEffort ?? "",
+  };
+}
+
+export function addModels(p: Provider, ids: string[]): Provider {
+  const models = new Map(providerModels(p).map((m) => [m.id, m]));
+  for (const raw of ids) {
+    const id = raw.trim();
+    if (id && !models.has(id)) models.set(id, { id, vision: false });
+  }
+  const next = { ...p, models: [...models.values()] };
+  return selectModel(next, p.model.trim() || next.models[0]?.id || "");
+}
+
+export function removeActiveModel(p: Provider): Provider {
+  const models = providerModels(p).filter((m) => m.id !== p.model.trim());
+  return selectModel({ ...p, models }, models[0]?.id ?? "");
+}
+
+export function configureModel(
+  p: Provider,
+  settings: Partial<Omit<ChatModel, "id">>,
+): Provider {
+  const models = providerModels(p).map((m) =>
+    m.id === p.model.trim() ? { ...m, ...settings } : m,
+  );
+  return selectModel({ ...p, models }, p.model.trim());
+}

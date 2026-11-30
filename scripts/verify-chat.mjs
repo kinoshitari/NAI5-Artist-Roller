@@ -1,20 +1,49 @@
 // Exercise the built workbench against local, credential-free model/search fixtures.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { chromium } from "playwright";
 import { preview } from "vite";
+import { strToU8, zipSync } from "fflate";
 const out = process.env.NAI5_CHAT_QA_DIR || path.join(tmpdir(), "nai5-chat-qa");
 await mkdir(out, { recursive: true });
 const calls = [];
+const codeText =
+  "soft rim light, three-quarter view, warm ochre, deep ink shadows, fine brushwork, dark neutral background\n  preserve edges & highlights\n\nlow angle  ";
+const renderedReply = [
+  "再对照线条与色彩的变化。",
+  "",
+  "### 完整提示词",
+  "",
+  "```text",
+  codeText,
+  "```",
+  "",
+  "| 画面 | 英文 |",
+  "| --- | --- |",
+  "| 轮廓光 | `rim light` |",
+  "",
+  "```json",
+  '{"seed": 42}',
+  "```",
+].join("\n");
+let firstOutput;
+const readyToThink = new Promise((resolve) => {
+  firstOutput = resolve;
+});
+let sentFirst = false;
+let directoryReads = 0;
 let failSearch = false,
   release;
 const mock = createServer(async (req, res) => {
   if (req.url === "/v1/models") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end('{"data":[{"id":"studio-test"}]}');
+    directoryReads++;
+    const ids = ["studio-test", "studio-vision"];
+    if (directoryReads > 1) ids.push("studio-new");
+    res.end(JSON.stringify({ data: ids.map((id) => ({ id })) }));
     return;
   }
   if (req.url.startsWith("/search")) {
@@ -34,7 +63,7 @@ const mock = createServer(async (req, res) => {
     );
     return;
   }
-  if (req.url !== "/v1/chat/completions") {
+  if (!["/v1/chat/completions", "/v1/responses"].includes(req.url)) {
     res.writeHead(404);
     res.end();
     return;
@@ -46,16 +75,44 @@ const mock = createServer(async (req, res) => {
   if (!data.stream) {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
-      JSON.stringify({ choices: [{ message: { content: "连接成功" } }] }),
+      JSON.stringify(
+        req.url === "/v1/responses"
+          ? {
+              output_text: "已收到这轮消息",
+              usage: {
+                input_tokens: 19,
+                output_tokens: 4,
+                total_tokens: 23,
+                input_tokens_details: { cached_tokens: 0 },
+              },
+            }
+          : { choices: [{ message: { content: "连接成功" } }] },
+      ),
     );
     return;
   }
   res.writeHead(200, { "Content-Type": "text/event-stream" });
+  res.flushHeaders();
   const frame = (content) =>
     "data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + "\n\n";
-  res.write(frame("可以先保留主画师，"));
+  const begin = () => res.write(frame("可以先保留主画师，"));
+  if (!sentFirst) {
+    sentFirst = true;
+    firstOutput(begin);
+  } else begin();
   release = () => {
-    res.end(frame("再对照线条与色彩的变化。") + "data: [DONE]\n\n");
+    const usage = {
+      prompt_tokens: 32010,
+      completion_tokens: 3601,
+      total_tokens: 35611,
+      prompt_tokens_details: { cached_tokens: 28928 },
+    };
+    res.end(
+      frame(renderedReply) +
+        "data: " +
+        JSON.stringify({ choices: [], usage }) +
+        "\n\ndata: [DONE]\n\n",
+    );
   };
 });
 let web, browser, page;
@@ -72,6 +129,16 @@ try {
   page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   page.setDefaultTimeout(6500);
   const errors = [];
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (value) => {
+          window.__testClipboard = value;
+        },
+      },
+    });
+  });
   page.on("pageerror", (err) => errors.push(err.message));
   const btn = (name) => page.getByRole("button", { name, exact: true }),
     label = (name) => page.getByLabel(name, { exact: true });
@@ -88,6 +155,17 @@ try {
   );
   await btn("AI 聊天").click();
   await page.screenshot({ path: path.join(out, "desktop-empty.png") });
+  const originalHeight = (await label("聊天消息").boundingBox()).height;
+  const grip = label("调整输入区高度");
+  const gripBox = await grip.boundingBox();
+  await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y - 90, {
+    steps: 4,
+  });
+  await page.mouse.up();
+  assert((await label("聊天消息").boundingBox()).height > originalHeight + 65);
+  await grip.press("Home");
   await btn("聊天设置").click();
   await label("Base URL").fill(api + "/v1");
   await label("API Key").fill("fixture-only");
@@ -112,7 +190,16 @@ try {
   assert(inserted.length);
   await label("聊天消息").fill("请对比这组画师的搭配。");
   await btn("发送").click();
+  const startFirstReply = await readyToThink;
+  await page.waitForFunction(() =>
+    /正在思考 · (?:0\.[1-9]|[1-9])/.test(
+      document.querySelector(".chat-live-time")?.textContent || "",
+    ),
+  );
+  startFirstReply();
   await page.getByText("可以先保留主画师，", { exact: true }).waitFor();
+  await page.getByText(/正在输出 ·/).waitFor();
+  assert.equal(calls.at(-1).stream_options.include_usage, true);
   assert(calls.at(-1).messages.at(-1).content.includes("本地检索样例"));
   assert.equal(calls.at(-1).messages[0].content, "画师：" + inserted);
   release();
@@ -120,6 +207,34 @@ try {
     .locator("article.assistant .chat-message-text")
     .filter({ hasText: "线条与色彩" })
     .waitFor();
+  const receipt = page.getByLabel("本次回复统计").first();
+  await receipt.getByText(/35,611 tokens · 缓存命中 28,928/).waitFor();
+  const node = Object.values((await state()).sessions[0].nodes).find(
+    (n) => n.role === "assistant",
+  );
+  assert(
+    node.stats.firstTextMs >= 100 &&
+      node.stats.elapsedMs >= node.stats.firstTextMs,
+  );
+  assert.equal(node.stats.usage.total, 35611);
+  const block = page.getByRole("region", { name: "TEXT 代码块" }).first();
+  await block.getByRole("button", { name: "复制代码" }).click();
+  assert.equal(await page.evaluate(() => window.__testClipboard), codeText);
+  await page
+    .getByRole("region", { name: "JSON 代码块" })
+    .first()
+    .getByRole("button", { name: "复制代码" })
+    .click();
+  assert.equal(
+    await page.evaluate(() => window.__testClipboard),
+    '{"seed": 42}',
+  );
+  await block.getByRole("button", { name: "代码自动换行" }).click();
+  await block.getByRole("button", { name: "收起代码" }).click();
+  assert.equal(await block.locator("pre").count(), 0);
+  await block.getByRole("button", { name: "展开代码" }).click();
+  await page.locator(".chat-markdown table").first().waitFor();
+  await page.screenshot({ path: path.join(out, "reply-usage-code.png") });
   await page.getByText("检索来源 · 1").click();
   await page.getByRole("link", { name: "[1] 本地检索样例" }).waitFor();
   await label("第 1 条消息操作").click();
@@ -132,6 +247,7 @@ try {
   await page.getByText("可以先保留主画师，", { exact: true }).waitFor();
   await btn("停止生成").click();
   await page.getByText("未完成", { exact: true }).waitFor();
+  await page.getByText("用量未返回", { exact: true }).waitFor();
   await page.screenshot({ path: path.join(out, "desktop-branch.png") });
   await label("第 1 条消息操作").click();
   await btn("回滚到此").click();
@@ -173,6 +289,11 @@ try {
       .getByRole("button", { name: "主线", exact: true })
       .click();
     await page.screenshot({ path: path.join(out, "chat-" + width + ".png") });
+    assert((await overflow()) <= width, "长代码及用量统计造成溢出");
+    await page
+      .getByText(/35,611 tokens · 缓存命中 28,928/)
+      .first()
+      .waitFor();
     for (const b of await page
       .locator(".chat-header button:visible,.chat-compose button:visible")
       .all()) {
@@ -204,9 +325,204 @@ try {
     "catalogSnapshot",
   ])
     assert.deepEqual(after[key], before[key], key + " changed");
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await btn("新建会话").click();
+  await btn("聊天设置").click();
+  await label("接口协议").selectOption("openai-responses");
+  await label("可用模型").selectOption("studio-vision");
+  await label("支持视觉").check();
+  await label("思考深度").selectOption("high");
+  await label("流式输出").uncheck();
+  await label("模型 ID").fill("studio-manual");
+  await btn("添加模型").click();
+  assert.equal(await label("可用模型").inputValue(), "studio-manual");
+  assert.equal(await label("支持视觉").isChecked(), false);
+  await label("可用模型").selectOption("studio-test");
+  await btn("关闭弹窗").click();
+  const picker = () => page.getByRole("dialog", { name: "选择聊天模型" });
+  const choose = async (id) => {
+    await btn("切换聊天模型").click();
+    await picker()
+      .getByRole("button", { name: new RegExp("^" + id + "\\b") })
+      .click();
+  };
+  await btn("切换聊天模型").click();
+  await picker().getByRole("button", { name: "拉取模型" }).click();
+  await picker().getByRole("button", { name: "studio-new" }).waitFor();
+  await label("搜索模型").fill("studio-v");
+  assert.equal(await picker().locator(".chat-model-option").count(), 1);
+  await label("搜索模型").press("Escape");
+  const imageFile = {
+    name: "参考色板.png",
+    mimeType: "image/png",
+    buffer: await readFile("web/icon-192.png"),
+  };
+  const textFile = {
+    name: "配色.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("样本：琥珀色和石墨灰。"),
+  };
+  const docx = {
+    name: "分镜.docx",
+    mimeType:
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    buffer: Buffer.from(
+      zipSync({
+        "word/document.xml": strToU8(
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>逆光下的轮廓</w:t></w:r></w:p></w:body></w:document>',
+        ),
+      }),
+    ),
+  };
+  const compose = page.locator(".chat-compose");
+  const chooser = page.waitForEvent("filechooser");
+  await btn("添加文件或图片").click();
+  await (await chooser).setFiles([imageFile, textFile, docx]);
+  await compose.getByText(/图片和 PDF 需要视觉模型/).waitFor();
+  assert.equal(await btn("发送").isEnabled(), false);
+  await btn("切换聊天模型").click();
+  await page.screenshot({ path: path.join(out, "models-and-attachments.png") });
+  await picker()
+    .getByRole("button", { name: /^studio-vision/ })
+    .click();
+  assert.equal(await label("快捷切换思考深度").inputValue(), "high");
+  await compose.getByRole("button", { name: "查看附件 分镜.docx" }).click();
+  await page
+    .getByRole("dialog", { name: "分镜.docx" })
+    .getByText("逆光下的轮廓")
+    .waitFor();
+  await btn("关闭弹窗").click();
+  await page.setViewportSize({ width: 360, height: 800 });
+  await btn("切换聊天模型").click();
+  await page.screenshot({
+    path: path.join(out, "models-and-attachments-360.png"),
+  });
+  const menuBox = await picker().boundingBox();
+  assert(menuBox.x >= 0 && menuBox.x + menuBox.width <= 360 && menuBox.y >= 0);
+  await label("搜索模型").press("Escape");
+  assert(await btn("发送").isEnabled(), "允许只发附件");
+  await page.screenshot({ path: path.join(out, "attachments-360.png") });
+  await btn("发送").click();
+  await page.locator("article.assistant").getByText("已收到这轮消息").waitFor();
+  const received = calls.at(-1);
+  await page
+    .getByLabel("本次回复统计")
+    .getByText(/23 tokens · 缓存命中 0/)
+    .waitFor();
+  assert.equal(
+    await page
+      .getByLabel("本次回复统计")
+      .getByText(/首字等待/)
+      .count(),
+    0,
+  );
+  assert.equal(received.model, "studio-vision");
+  assert.equal(received.reasoning.effort, "high");
+  assert(
+    received.input[0].content.some(
+      (p) =>
+        p.image_url ===
+        "data:image/png;base64," + imageFile.buffer.toString("base64"),
+    ),
+  );
+  assert(JSON.stringify(received.input).includes("逆光下的轮廓"));
+  assert(JSON.stringify(received.input).includes("琥珀色"));
+  await page.reload();
+  await btn("AI 聊天").click();
+  await page.locator("article.user .chat-file-open img").waitFor();
+  await btn("查看附件 配色.md").click();
+  await page
+    .getByRole("dialog", { name: "配色.md" })
+    .getByText(/琥珀色/)
+    .waitFor();
+  await btn("关闭弹窗").click();
+  await choose("studio-test");
+  assert.equal(await label("快捷切换思考深度").inputValue(), "");
+  await label("聊天消息").fill("根据笔记继续");
+  await btn("发送").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll("article.assistant .chat-turn").length === 2,
+  );
+  assert.equal(calls.at(-1).model, "studio-test");
+  assert(!JSON.stringify(calls.at(-1).input).includes("base64,"));
+  assert(JSON.stringify(calls.at(-1).input).includes("琥珀色"));
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await btn("聊天设置").click();
+  await btn("备份").click();
+  const downloading = page.waitForEvent("download");
+  await btn("导出聊天备份").click();
+  const backup = await readFile(await (await downloading).path(), "utf8");
+  assert(!backup.includes("fixture-only"));
+  assert(
+    Object.values(JSON.parse(backup).attachmentData).includes(
+      imageFile.buffer.toString("base64"),
+    ),
+  );
+  await label("导入聊天备份").setInputFiles({
+    name: "chat.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(backup),
+  });
+  await btn("确认恢复").click();
+  await btn("查看附件 分镜.docx").click();
+  await page
+    .getByRole("dialog", { name: "分镜.docx" })
+    .getByText("逆光下的轮廓")
+    .waitFor();
+  await btn("关闭弹窗").click();
+  await compose.getByRole("textbox", { name: "聊天消息" }).evaluate((el) => {
+    const clipboard = new DataTransfer();
+    clipboard.items.add(
+      new File(["palette"], "剪贴板.txt", { type: "text/plain" }),
+    );
+    el.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: clipboard,
+      }),
+    );
+  });
+  await compose.getByRole("button", { name: "移除附件 剪贴板.txt" }).click();
+  await compose.evaluate((el) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(
+      new File(["draft only"], "草稿.txt", { type: "text/plain" }),
+    );
+    el.dispatchEvent(
+      new DragEvent("drop", {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: transfer,
+      }),
+    );
+  });
+  await compose.getByRole("button", { name: "移除附件 草稿.txt" }).waitFor();
+  await btn("新建会话").click();
+  assert.equal(
+    await compose.getByRole("button", { name: "移除附件 草稿.txt" }).count(),
+    0,
+  );
+  await page.getByRole("button", { name: /参考色板\.png.*条分支/ }).click();
+  await compose.getByRole("button", { name: "移除附件 草稿.txt" }).click();
+  await label("第 1 条消息操作").click();
+  await btn("编辑并重发").click();
+  const editor = page.getByRole("dialog", { name: "编辑并重发" });
+  await editor.getByRole("button", { name: "移除附件 参考色板.png" }).click();
+  await label("编辑消息正文").fill("重新阅读两份笔记");
+  await editor.getByRole("button", { name: "新建分支发送" }).click();
+  await page.locator("article.assistant").getByText("已收到这轮消息").waitFor();
+  assert(!JSON.stringify(calls.at(-1).input).includes("base64,"));
+  assert(JSON.stringify(calls.at(-1).input).includes("逆光下的轮廓"));
+  assert.equal(
+    (await state()).sessions.find((s) => s.name === "参考色板.png").branches
+      .length,
+    2,
+  );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS 桌面与 360/390px 手机：模型设置、系统变量、检索引用、SSE、停止、分支回滚与撤销、失败重试、重载、切回画师台。截图：" +
+    "PASS 聊天计时、token 与缓存、逐块复制、分支、检索、多模型、附件和备份（桌面与 360/390px）。截图：" +
       out,
   );
 } catch (e) {

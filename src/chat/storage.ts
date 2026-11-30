@@ -1,8 +1,23 @@
 import { uid } from "./types";
-import type { ChatState, Session, Template } from "./types";
+import type {
+  AttachmentData,
+  ChatModel,
+  ChatState,
+  Session,
+  Template,
+} from "./types";
 import { newSession } from "./tree";
 import { newProvider } from "./providers";
 import { parseApiKeys, searchPresets } from "./search";
+import {
+  isAttachment,
+  isAttachmentData,
+  MAX_FILES,
+  MAX_FILE_BYTES,
+  sessionFiles,
+} from "./attachments";
+import { readAttachments } from "./attachment-store";
+import { validReplyStats } from "./usage";
 
 export const CHAT_KEY = "nai5-artist-roller-chat-v1";
 export function builtinTemplates(): Template[] {
@@ -172,7 +187,9 @@ function sessionValid(s: Session) {
         new Set(n.childrenIds).size === n.childrenIds.length &&
         n.childrenIds.every((c) => exists(c) && s.nodes[c].parentId === key) &&
         (n.model === undefined || typeof n.model === "string") &&
-        (n.interrupted === undefined || typeof n.interrupted === "boolean"),
+        (n.interrupted === undefined || typeof n.interrupted === "boolean") &&
+        (n.stats === undefined ||
+          (n.role === "assistant" && validReplyStats(n.stats))),
     );
     if (n.sources !== undefined)
       check(
@@ -182,6 +199,15 @@ function sessionValid(s: Session) {
               strings(x, ["title", "url", "snippet"]) &&
               /^https?:\/\//i.test(x.url),
           ),
+      );
+    if (n.attachments !== undefined)
+      check(
+        n.role === "user" &&
+          Array.isArray(n.attachments) &&
+          n.attachments.length <= MAX_FILES &&
+          n.attachments.every(isAttachment) &&
+          n.attachments.reduce((sum, f) => sum + f.size, 0) <= MAX_FILE_BYTES &&
+          new Set(n.attachments.map((f) => f.id)).size === n.attachments.length,
       );
   }
   const visited = new Set<string>();
@@ -204,13 +230,17 @@ function sessionValid(s: Session) {
         s.activeLeafId,
   );
 }
-export function importChat(raw: string): ChatState {
-  let s;
+function parseBackup(raw: string) {
   try {
-    s = JSON.parse(raw);
+    return JSON.parse(raw);
   } catch {
     throw new Error("不是有效的 JSON 备份");
   }
+}
+const validEffort = (v: unknown) =>
+  v === undefined ||
+  ["", "low", "medium", "high", "xhigh", "max", "ultra"].some((x) => v === x);
+function validateChat(s: any): ChatState {
   check(
     obj(s) &&
       s.kind === "nai5-chat" &&
@@ -239,11 +269,25 @@ export function importChat(raw: string): ChatState {
         ["openai", "openai-responses", "gemini", "anthropic"].includes(
           p.protocol,
         ) &&
-        (p.reasoningEffort === undefined ||
-          ["", "low", "medium", "high", "xhigh", "max", "ultra"].includes(
-            p.reasoningEffort,
-          )) &&
+        validEffort(p.reasoningEffort) &&
+        (p.models === undefined ||
+          (Array.isArray(p.models) &&
+            p.models.every(
+              (m: ChatModel) =>
+                obj(m) &&
+                typeof m.id === "string" &&
+                !!m.id.trim() &&
+                m.id === m.id.trim() &&
+                typeof m.vision === "boolean" &&
+                validEffort(m.reasoningEffort),
+            ) &&
+            new Set(p.models.map((m: ChatModel) => m.id)).size ===
+              p.models.length &&
+            (p.models.length
+              ? p.models.some((m: ChatModel) => m.id === p.model)
+              : p.model === ""))) &&
         typeof p.stream === "boolean" &&
+        (p.streamUsage === undefined || typeof p.streamUsage === "boolean") &&
         Number.isInteger(p.context) &&
         p.context >= 1,
     );
@@ -276,6 +320,46 @@ export function importChat(raw: string): ChatState {
       typeof s.query === "string",
   );
   return s;
+}
+export function importChat(raw: string): ChatState {
+  return validateChat(parseBackup(raw));
+}
+
+export interface ChatBackup {
+  state: ChatState;
+  files: AttachmentData[];
+}
+
+export function readChatBackup(raw: string): ChatBackup {
+  const parsed = parseBackup(raw);
+  check(obj(parsed));
+  const { attachmentData, ...rest } = parsed;
+  check(attachmentData === undefined || obj(attachmentData));
+  const state = validateChat(rest);
+  // Restored IDs must never overwrite files referenced by the live chat, even on a failed restore.
+  const files = new Map<string, AttachmentData>();
+  for (const session of state.sessions)
+    for (const node of Object.values(session.nodes)) {
+      if (!node.attachments) continue;
+      node.attachments = node.attachments.map((original) => {
+        const existing = files.get(original.id);
+        if (existing) {
+          check(
+            existing.file.mime === original.mime &&
+              existing.file.size === original.size &&
+              existing.file.name === original.name,
+          );
+          return existing.file;
+        }
+        const data = attachmentData?.[original.id];
+        if (!isAttachmentData(original, data))
+          throw new Error("备份缺少附件内容或文件损坏：" + original.name);
+        const file = { ...original, id: uid() };
+        files.set(original.id, { file, data });
+        return file;
+      });
+    }
+  return { state, files: [...files.values()] };
 }
 export function loadChat(): { state: ChatState; error?: string; raw?: string } {
   let raw: string | null = null;
@@ -321,20 +405,34 @@ function cleanUrl(raw: string) {
       secretField.test(k) && v !== "{{apiKey}}" ? sep + k + "=" : all,
     );
 }
-export function exportChat(s: ChatState, strip = true) {
-  if (!strip) return JSON.stringify(s, null, 2);
+export function exportChat(
+  s: ChatState,
+  strip = true,
+  files: AttachmentData[] = [],
+) {
+  const attachmentData = Object.fromEntries(
+    files.map(({ file, data }) => [file.id, data]),
+  );
+  const refs = sessionFiles(s.sessions);
+  if (refs.some((f) => typeof attachmentData[f.id] !== "string"))
+    throw new Error("导出聊天备份需要读取附件");
+  const backup = refs.length ? { ...s, attachmentData } : s;
+  if (!strip) return JSON.stringify(backup, null, 2);
   const keys = [
     ...new Set(
       [
         ...s.providers.map((p) => p.apiKey),
-        ...s.searchProviders.flatMap((p) => [p.apiKey, ...parseApiKeys(p.apiKey)]),
+        ...s.searchProviders.flatMap((p) => [
+          p.apiKey,
+          ...parseApiKeys(p.apiKey),
+        ]),
       ]
         .map((k) => k.trim())
         .filter(Boolean),
     ),
   ].sort((a, b) => b.length - a.length);
   const sanitized = {
-    ...s,
+    ...backup,
     providers: s.providers.map((p) => ({
       ...p,
       apiKey: "",
@@ -382,4 +480,7 @@ export function exportChat(s: ChatState, strip = true) {
     p.headers = redact(p.headers);
   }
   return JSON.stringify(sanitized, null, 2);
+}
+export async function exportChatBackup(s: ChatState, strip = true) {
+  return exportChat(s, strip, await readAttachments(sessionFiles(s.sessions)));
 }

@@ -43,6 +43,10 @@ jobs:
       - name: WebKit acceptance checks
         if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
         run: npm run test:browser -- --browser webkit
+      - name: Chat workbench acceptance checks
+        run: node scripts/verify-chat.mjs
+        env:
+          NAI5_CHAT_QA_DIR: qa-results/chat
       - name: Browser reports and screenshots
         if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
         uses: actions/upload-artifact@v4

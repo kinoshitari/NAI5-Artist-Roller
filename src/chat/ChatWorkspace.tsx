@@ -16,6 +16,7 @@ import {
   MessageSquare,
   MessagesSquare,
   MoreHorizontal,
+  Paperclip,
   Pencil,
   Plus,
   Search,
@@ -30,7 +31,28 @@ import { ChatSettingsModal } from "./ChatSettingsModal";
 import type { SettingsTab } from "./ChatSettingsModal";
 import { ChatDialog } from "./ChatDialog";
 import { generate, reasoningEfforts, renderSystem } from "./providers";
-import { searchWithProviders, withSources } from "./search";
+import { searchWithProviders } from "./search";
+import { AttachmentList } from "./AttachmentList";
+import { AssistantReply } from "./AssistantReply";
+import { LiveReplyStatus, ReplyReceipt } from "./ReplyStats";
+import { ModelPicker } from "./ModelPicker";
+import {
+  MAX_FILES,
+  MAX_FILE_BYTES,
+  fileAccept,
+  needsVision,
+  prepareAttachment,
+  sessionFiles,
+  visionHint,
+} from "./attachments";
+import { deleteAttachments, storeAttachments } from "./attachment-store";
+import {
+  activeModel,
+  addModels,
+  configureModel,
+  selectModel,
+} from "./model-library";
+import { chatContext } from "./chat-context";
 import { CHAT_KEY, loadChat } from "./storage";
 import {
   append,
@@ -45,11 +67,13 @@ import {
   switchChild,
 } from "./tree";
 import type {
+  AttachmentData,
   ChatNode,
   ChatState,
   ReasoningEffort,
   RollerOutput,
   Session,
+  TokenUsage,
 } from "./types";
 import { uid } from "./types";
 
@@ -72,6 +96,13 @@ type Action = {
   label: string;
   run: (v: string) => void;
 };
+interface Draft {
+  text: string;
+  files: AttachmentData[];
+  reading?: boolean;
+  error?: string;
+}
+const emptyDraft: Draft = { text: "", files: [] };
 function IconBtn({
   icon: Icon,
   label,
@@ -115,10 +146,11 @@ export function ChatWorkspace({
     [actionText, setActionText] = useState(""),
     [edit, setEdit] = useState<ChatNode | null>(null),
     [editText, setEditText] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, string>>({}),
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({}),
     [notice, setNotice] = useState(""),
     [undo, setUndo] = useState<Session | null>(null);
   const [phase, setPhase] = useState(""),
+    [modelStarted, setModelStarted] = useState<number | null>(null),
     [live, setLive] = useState(""),
     [err, setErr] = useState(""),
     [searchFailed, setSearchFailed] = useState(false);
@@ -126,6 +158,10 @@ export function ChatWorkspace({
     loadComposeHeight,
   );
   const ctrl = useRef<AbortController | null>(null),
+    upload = useRef<HTMLInputElement>(null),
+    pendingReads = useRef(new Map<string, symbol>()),
+    saving = useRef(false),
+    [dropActive, setDropActive] = useState(false),
     mainRef = useRef<HTMLElement>(null),
     composeRef = useRef<HTMLDivElement>(null),
     log = useRef<HTMLDivElement>(null),
@@ -136,9 +172,62 @@ export function ChatWorkspace({
   const provider = s.providers.find((p) => p.id === s.providerId);
   const nodes = pathTo(active),
     draftKey = active.id + ":" + branch.id,
-    draft = drafts[draftKey] || "",
+    entry = drafts[draftKey] ?? emptyDraft,
+    draft = entry.text,
     busy = !!phase;
-  const setDraft = (v: string) => setDrafts((d) => ({ ...d, [draftKey]: v }));
+  const draftFiles = entry.files.map((a) => a.file);
+  const supportsVision = !!provider && !!activeModel(provider)?.vision;
+  const visionBlocked = !supportsVision && needsVision(draftFiles);
+  const editVisionBlocked =
+    !supportsVision && needsVision(edit?.attachments ?? []);
+  const canResend =
+    !editVisionBlocked && (!!editText.trim() || !!edit?.attachments?.length);
+  const updateDraft = (edit: (old: Draft) => Draft) =>
+    setDrafts((d) => ({ ...d, [draftKey]: edit(d[draftKey] ?? emptyDraft) }));
+  const setDraft = (text: string) => updateDraft((d) => ({ ...d, text }));
+  const canSend =
+    !entry.reading && !visionBlocked && (!!draft.trim() || !!draftFiles.length);
+  async function addFiles(inputs: File[]) {
+    if (!inputs.length || saving.current || pendingReads.current.has(draftKey))
+      return;
+    const job = Symbol();
+    pendingReads.current.set(draftKey, job);
+    updateDraft((d) => ({ ...d, reading: true, error: "" }));
+    try {
+      if (draftFiles.length + inputs.length > MAX_FILES)
+        throw new Error("每条消息最多添加 4 个附件");
+      const additions: AttachmentData[] = [];
+      let total = draftFiles.reduce((sum, f) => sum + f.size, 0);
+      for (const input of inputs) {
+        let item: AttachmentData;
+        try {
+          item = await prepareAttachment(input);
+        } catch (e) {
+          throw new Error(input.name + " · " + (e as Error).message);
+        }
+        total += item.file.size;
+        if (total > MAX_FILE_BYTES)
+          throw new Error("每条消息的附件合计上限为 5 MB，可分条发送");
+        additions.push(item);
+      }
+      if (pendingReads.current.get(draftKey) === job)
+        updateDraft((d) => ({
+          ...d,
+          reading: false,
+          files: [...d.files, ...additions],
+        }));
+    } catch (e) {
+      if (pendingReads.current.get(draftKey) === job)
+        updateDraft((d) => ({
+          ...d,
+          reading: false,
+          error: (e as Error).message,
+        }));
+    } finally {
+      if (pendingReads.current.get(draftKey) === job)
+        pendingReads.current.delete(draftKey);
+    }
+  }
   const update = (f: (s: ChatState) => ChatState) => {
     const next = f(current.current);
     current.current = next;
@@ -149,15 +238,28 @@ export function ChatWorkspace({
       ...s,
       sessions: s.sessions.map((x) => (x.id === next.id ? next : x)),
     }));
+  const retainedFiles = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!savable) return;
     try {
       localStorage.setItem(CHAT_KEY, JSON.stringify(s));
       setStorageError("");
+      // A rollback can still be undone. Its attachments stay alive along with that snapshot.
+      const keep = new Set(
+        sessionFiles(undo ? [...s.sessions, undo] : s.sessions).map(
+          (f) => f.id,
+        ),
+      );
+      const removed = [...retainedFiles.current].filter((id) => !keep.has(id));
+      retainedFiles.current = keep;
+      if (removed.length)
+        void deleteAttachments(removed).catch(() =>
+          setStorageError("未能清理已删除消息的附件"),
+        );
     } catch {
       setStorageError("聊天数据未能保存到本机，请在「备份」中导出。");
     }
-  }, [s, savable]);
+  }, [s, savable, undo]);
   useEffect(() => () => ctrl.current?.abort(), []);
   useEffect(() => {
     if (notice) {
@@ -266,8 +368,36 @@ export function ChatWorkspace({
     let work = base,
       partial = "",
       stage = "model";
+    let started: number | null = null,
+      firstTextMs: number | undefined,
+      usage: TokenUsage | undefined;
+    let streaming = false;
+    const saveReply = (interrupted: boolean) => {
+      if (!partial || started === null) return;
+      const model = provider.reasoningEffort
+        ? provider.model + " · " + provider.reasoningEffort
+        : provider.model;
+      put(
+        append(work, "assistant", partial, {
+          model,
+          ...(interrupted ? { interrupted: true } : {}),
+          stats: {
+            provider: provider.name,
+            elapsedMs: Math.round(performance.now() - started),
+            firstTextMs,
+            usage,
+          },
+        }),
+      );
+    };
     try {
-      if (useSearch && (fetchAgain || user.sources === undefined)) {
+      if (needsVision(user.attachments ?? []) && !supportsVision)
+        throw new Error(visionHint);
+      if (
+        useSearch &&
+        (s.customQuery || user.text.trim()) &&
+        (fetchAgain || user.sources === undefined)
+      ) {
         stage = "search";
         setPhase("正在检索");
         const sources = await searchWithProviders(
@@ -286,38 +416,40 @@ export function ChatWorkspace({
         put(work);
       }
       stage = "model";
-      setPhase("正在生成");
-      const history = pathTo(work).map((n) => ({
-        role: n.role,
-        content: withSources(n.text, n.sources),
-      }));
+      setPhase("正在准备请求");
+      const history = await chatContext(provider, pathTo(work));
+      if (c.signal.aborted) throw new DOMException("已停止", "AbortError");
+      started = performance.now();
+      setModelStarted(started);
+      setPhase(provider.stream ? "正在思考" : "等待回复");
       await generate(
         provider,
         renderSystem(work.system, output),
         history,
         (part) => {
           if (!c.signal.aborted) {
+            if (!partial && streaming && started !== null) {
+              firstTextMs = Math.round(performance.now() - started);
+              setPhase("正在输出");
+            }
             partial += part;
             setLive(partial);
           }
         },
         c.signal,
+        {
+          onUsage: (next) => {
+            usage = next;
+          },
+          onStream: () => {
+            streaming = true;
+          },
+        },
       );
-      const modelTag = provider.reasoningEffort
-        ? `${provider.model} · ${provider.reasoningEffort}`
-        : provider.model;
-      if (!c.signal.aborted)
-        put(append(work, "assistant", partial, { model: modelTag }));
+      if (c.signal.aborted) throw new DOMException("已停止", "AbortError");
+      saveReply(false);
     } catch (e) {
-      if (partial)
-        put(
-          append(work, "assistant", partial, {
-            model: provider.reasoningEffort
-              ? `${provider.model} · ${provider.reasoningEffort}`
-              : provider.model,
-            interrupted: true,
-          }),
-        );
+      saveReply(true);
       if (c.signal.aborted)
         setNotice(partial ? "已停止，已保留收到的内容" : "已停止");
       else {
@@ -329,28 +461,63 @@ export function ChatWorkspace({
       }
     } finally {
       ctrl.current = null;
+      setModelStarted(null);
       setPhase("");
       setLive("");
     }
   }
-  function submit() {
-    if (!draft.trim() || ctrl.current) return;
+  async function submit() {
+    if (
+      !canSend ||
+      ctrl.current ||
+      saving.current ||
+      pendingReads.current.has(draftKey)
+    )
+      return;
     if (!provider?.model.trim()) {
       setErr("请先配置模型");
       openSettings("model");
       return;
     }
     clear();
-    let next = append(active, "user", draft.trim());
+    if (draftFiles.length) {
+      saving.current = true;
+      setPhase("正在保存附件");
+      try {
+        await storeAttachments(entry.files);
+      } catch (e) {
+        updateDraft((d) => ({ ...d, error: (e as Error).message }));
+        return;
+      } finally {
+        saving.current = false;
+        setPhase("");
+      }
+    }
+    const text = draft.trim();
+    let next = append(
+      active,
+      "user",
+      text,
+      draftFiles.length ? { attachments: draftFiles } : {},
+    );
     if (!Object.keys(active.nodes).length && active.name === "新会话")
-      next = { ...next, name: draft.trim().split("\n")[0].slice(0, 24) };
+      next = {
+        ...next,
+        name: (text || draftFiles[0].name).split("\n")[0].slice(0, 24),
+      };
     put(next);
-    setDraft("");
+    updateDraft(() => emptyDraft);
     void answer(next, s.searchOn, true);
   }
   function resend(mode: "fork" | "rollback") {
-    if (!edit || !editText.trim()) return;
-    const next = editAndResend(active, edit.id, editText.trim(), mode);
+    if (!edit || !canResend) return;
+    const next = editAndResend(
+      active,
+      edit.id,
+      editText.trim(),
+      mode,
+      edit.attachments,
+    );
     change(next, mode === "rollback");
     setEdit(null);
     void answer(next, s.searchOn, true);
@@ -388,8 +555,12 @@ export function ChatWorkspace({
   const matches = s.sessions.filter(
     (x) =>
       x.name.toLowerCase().includes(filter.toLowerCase()) ||
-      Object.values(x.nodes).some((n) =>
-        n.text.toLowerCase().includes(filter.toLowerCase()),
+      Object.values(x.nodes).some(
+        (n) =>
+          n.text.toLowerCase().includes(filter.toLowerCase()) ||
+          n.attachments?.some((f) =>
+            f.name.toLowerCase().includes(filter.toLowerCase()),
+          ),
       ),
   );
   const firstSetup =
@@ -544,7 +715,7 @@ export function ChatWorkspace({
       <article className={"chat-message " + n.role} key={n.id}>
         <div className="chat-message-head">
           <span className="chat-role">{n.role === "user" ? "你" : "助手"}</span>
-          <span className="chat-model">{n.model}</span>
+          {!n.stats && <span className="chat-model">{n.model}</span>}
           {n.interrupted && <small>未完成</small>}
           <span className="chat-turn">#{String(i + 1).padStart(2, "0")}</span>
           {siblings.length > 1 && (
@@ -576,7 +747,22 @@ export function ChatWorkspace({
             </span>
           )}
         </div>
-        <div className="chat-message-text">{n.text}</div>
+        {n.attachments?.length ? (
+          <AttachmentList files={n.attachments} />
+        ) : null}
+        {n.text &&
+          (n.role === "assistant" ? (
+            <AssistantReply text={n.text} />
+          ) : (
+            <div className="chat-message-text">{n.text}</div>
+          ))}
+        {n.stats && (
+          <ReplyReceipt
+            model={n.model}
+            stats={n.stats}
+            interrupted={n.interrupted}
+          />
+        )}
         {n.sources && (
           <details className="chat-source-list">
             <summary>检索来源 · {n.sources.length}</summary>
@@ -646,13 +832,16 @@ export function ChatWorkspace({
             <button
               onClick={async () =>
                 setNotice(
-                  (await copyTextToClipboard(n.text))
+                  (await copyTextToClipboard(
+                    n.text ||
+                      (n.attachments ?? []).map((f) => f.name).join("\n"),
+                  ))
                     ? "已复制消息"
                     : "复制失败，可手动选中正文",
                 )
               }
             >
-              复制消息
+              {n.text ? "复制消息" : "复制文件名"}
             </button>
             <button
               disabled={busy}
@@ -768,9 +957,9 @@ export function ChatWorkspace({
                 <article className="chat-message assistant">
                   <div className="chat-message-head">
                     <span className="chat-role">助手</span>
-                    <span>{phase}…</span>
+                    <LiveReplyStatus phase={phase} started={modelStarted} />
                   </div>
-                  <div className="chat-message-text">{live}</div>
+                  {live && <AssistantReply text={live} />}
                 </article>
               )}
             </div>
@@ -778,11 +967,33 @@ export function ChatWorkspace({
         </div>
         <div
           className={
-            "chat-compose" + (composeHeight !== null ? " custom-height" : "")
+            "chat-compose" +
+            (composeHeight !== null ? " custom-height" : "") +
+            (dropActive ? " chat-drop-active" : "")
           }
           ref={composeRef}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes("Files")) return;
+            e.preventDefault();
+            setDropActive(true);
+          }}
+          onDragLeave={(e) => {
+            if (
+              !(e.relatedTarget instanceof Node) ||
+              !e.currentTarget.contains(e.relatedTarget)
+            )
+              setDropActive(false);
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.types.includes("Files")) return;
+            e.preventDefault();
+            setDropActive(false);
+            void addFiles(Array.from(e.dataTransfer.files));
+          }}
           style={
-            composeHeight !== null ? { height: composeHeight + "px" } : undefined
+            composeHeight !== null
+              ? { height: composeHeight + "px" }
+              : undefined
           }
         >
           <div
@@ -813,164 +1024,234 @@ export function ChatWorkspace({
           >
             <span className="grip-dots" />
           </div>
-          {storageError && (
-            <div className="chat-error" role="alert">
-              {storageError}
-              <button disabled={busy} onClick={() => openSettings("backup")}>
-                备份
-              </button>
-            </div>
-          )}
-          {(err || undo || notice || (!busy && last?.role === "user")) && (
-            <div className="chat-events">
-              <span role="status" className={err ? "chat-error" : ""}>
-                {err || notice || (undo ? "已更新当前分支" : "等待助手回应")}
-              </span>
-              {undo && !busy && (
-                <button
-                  onClick={() => {
-                    put(undo);
-                    clear();
-                    setNotice("已撤销");
-                  }}
-                >
-                  撤销
+          <div className="chat-compose-body">
+            {storageError && (
+              <div className="chat-error" role="alert">
+                {storageError}
+                <button disabled={busy} onClick={() => openSettings("backup")}>
+                  备份
                 </button>
-              )}
-              {!busy &&
-                last?.role === "user" &&
-                (searchFailed ? (
+              </div>
+            )}
+            {(err || undo || notice || (!busy && last?.role === "user")) && (
+              <div className="chat-events">
+                <span role="status" className={err ? "chat-error" : ""}>
+                  {err || notice || (undo ? "已更新当前分支" : "等待助手回应")}
+                </span>
+                {undo && !busy && (
                   <button
                     onClick={() => {
-                      update((s) => ({ ...s, searchOn: false }));
-                      void answer(active, false, false);
+                      put(undo);
+                      clear();
+                      setNotice("已撤销");
                     }}
                   >
-                    关闭检索并重试
+                    撤销
                   </button>
-                ) : (
-                  <button
-                    onClick={() => void answer(active, s.searchOn, false)}
-                  >
-                    {err ? "重试" : "生成回复"}
-                  </button>
-                ))}
-            </div>
-          )}
-          <div className="chat-compose-tools">
-            <button
-              className="chat-chip"
-              onClick={() => {
-                setDraft([draft, output.artists].filter(Boolean).join("\n"));
-                composer.current?.focus();
-              }}
-              disabled={!output.artists}
-              title="插入当前画师串"
-            >
-              <CirclePlus size={14} />
-              画师串
-            </button>
-            <button
-              className="chat-chip"
-              onClick={() => {
-                setDraft([draft, output.combined].filter(Boolean).join("\n"));
-                composer.current?.focus();
-              }}
-              disabled={!output.combined}
-              title="插入画师＋预设"
-            >
-              <Clipboard size={14} />
-              画师＋预设
-            </button>
-            <button
-              className="chat-chip search-chip"
-              aria-pressed={s.searchOn}
-              disabled={busy}
-              onClick={() => {
-                const hasSearch = s.searchProviders.some(
-                  (q) =>
-                    (q.enabled !== false && q.url.trim()) ||
-                    (q.id === s.searchId && q.url.trim()),
-                );
-                if (!hasSearch) {
-                  openSettings("search");
-                  return;
-                }
-                update((s) => ({ ...s, searchOn: !s.searchOn }));
-              }}
-            >
-              <Globe size={14} />
-              联网检索
-            </button>
-            {s.searchOn && (
-              <IconBtn
-                label="检索设置"
-                icon={SlidersHorizontal}
+                )}
+                {!busy &&
+                  last?.role === "user" &&
+                  (searchFailed ? (
+                    <button
+                      onClick={() => {
+                        update((s) => ({ ...s, searchOn: false }));
+                        void answer(active, false, false);
+                      }}
+                    >
+                      关闭检索并重试
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => void answer(active, s.searchOn, false)}
+                    >
+                      {err ? "重试" : "生成回复"}
+                    </button>
+                  ))}
+              </div>
+            )}
+            <div className="chat-compose-tools">
+              <button
+                className="chat-chip"
+                onClick={() => {
+                  setDraft([draft, output.artists].filter(Boolean).join("\n"));
+                  composer.current?.focus();
+                }}
+                disabled={saving.current || !output.artists}
+                title="插入当前画师串"
+              >
+                <CirclePlus size={14} />
+                画师串
+              </button>
+              <button
+                className="chat-chip"
+                onClick={() => {
+                  setDraft([draft, output.combined].filter(Boolean).join("\n"));
+                  composer.current?.focus();
+                }}
+                disabled={saving.current || !output.combined}
+                title="插入画师＋预设"
+              >
+                <Clipboard size={14} />
+                画师＋预设
+              </button>
+              <button
+                className="chat-chip search-chip"
+                aria-pressed={s.searchOn}
                 disabled={busy}
-                onClick={() => openSettings("search")}
+                onClick={() => {
+                  const hasSearch = s.searchProviders.some(
+                    (q) =>
+                      (q.enabled !== false && q.url.trim()) ||
+                      (q.id === s.searchId && q.url.trim()),
+                  );
+                  if (!hasSearch) {
+                    openSettings("search");
+                    return;
+                  }
+                  update((s) => ({ ...s, searchOn: !s.searchOn }));
+                }}
+              >
+                <Globe size={14} />
+                联网检索
+              </button>
+              {s.searchOn && (
+                <IconBtn
+                  label="检索设置"
+                  icon={SlidersHorizontal}
+                  disabled={busy}
+                  onClick={() => openSettings("search")}
+                />
+              )}
+            </div>
+            {s.searchOn && s.customQuery && (
+              <input
+                className="chat-query"
+                aria-label="本次检索词"
+                placeholder="自定义检索词"
+                value={s.query}
+                onChange={(e) =>
+                  update((s) => ({ ...s, query: e.target.value }))
+                }
               />
             )}
+            <div className="chat-entry">
+              <AttachmentList
+                files={draftFiles}
+                bodies={entry.files}
+                onRemove={
+                  saving.current
+                    ? undefined
+                    : (id) =>
+                        updateDraft((d) => ({
+                          ...d,
+                          files: d.files.filter((item) => item.file.id !== id),
+                          error: "",
+                        }))
+                }
+              />
+              {(entry.error || visionBlocked || entry.reading) && (
+                <div className="chat-file-status" role="status">
+                  {entry.error ||
+                    (entry.reading ? "正在读取附件…" : visionHint)}
+                </div>
+              )}
+              <div className="chat-writing-row">
+                <input
+                  ref={upload}
+                  type="file"
+                  multiple
+                  hidden
+                  accept={fileAccept}
+                  aria-label="选择聊天附件"
+                  onChange={(e) => {
+                    const selected = Array.from(e.target.files ?? []);
+                    e.target.value = "";
+                    void addFiles(selected);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="chat-attach-button"
+                  aria-label="添加文件或图片"
+                  title="添加文件或图片，也可拖入文件或粘贴截图"
+                  disabled={!!entry.reading || saving.current}
+                  onClick={() => upload.current?.click()}
+                >
+                  <Paperclip size={17} />
+                  <span>附件</span>
+                </button>
+                <textarea
+                  aria-label="聊天消息"
+                  ref={composer}
+                  placeholder="输入消息…"
+                  rows={2}
+                  disabled={saving.current}
+                  value={draft}
+                  onPaste={(e) => {
+                    const files = Array.from(e.clipboardData.files);
+                    if (files.length) {
+                      e.preventDefault();
+                      void addFiles(files);
+                    }
+                  }}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing &&
+                      e.nativeEvent.keyCode !== 229 &&
+                      !matchMedia("(pointer: coarse)").matches
+                    ) {
+                      e.preventDefault();
+                      submit();
+                    }
+                  }}
+                />
+              </div>
+            </div>
           </div>
-          {s.searchOn && s.customQuery && (
-            <input
-              className="chat-query"
-              aria-label="本次检索词"
-              placeholder="自定义检索词"
-              value={s.query}
-              onChange={(e) => update((s) => ({ ...s, query: e.target.value }))}
-            />
-          )}
-          <textarea
-            aria-label="聊天消息"
-            ref={composer}
-            placeholder="输入消息…"
-            rows={2}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing &&
-                e.nativeEvent.keyCode !== 229 &&
-                !matchMedia("(pointer: coarse)").matches
-              ) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-          />
           <div className="chat-send-row">
             <div className="chat-model-controls">
-              <select
-                aria-label="快捷切换模型供应商"
-                value={s.providerId}
-                disabled={busy || !s.providers.length}
-                onChange={(e) =>
-                  update((s) => ({ ...s, providerId: e.target.value }))
+              <ModelPicker
+                providers={s.providers}
+                active={provider}
+                busy={busy}
+                onManage={() => openSettings("model")}
+                onLoad={(id, ids) =>
+                  update((s) => ({
+                    ...s,
+                    providers: s.providers.map((p) =>
+                      p.id === id ? addModels(p, ids) : p,
+                    ),
+                  }))
                 }
-              >
-                {!s.providers.length && <option>未配置模型</option>}
-                {s.providers.map((p) => (
-                  <option value={p.id} key={p.id}>
-                    {p.name}
-                    {p.model ? " / " + p.model : ""}
-                  </option>
-                ))}
-              </select>
+                onSelect={(providerId, model) => {
+                  setErr("");
+                  update((s) => ({
+                    ...s,
+                    providerId,
+                    providers: s.providers.map((p) =>
+                      p.id === providerId ? selectModel(p, model) : p,
+                    ),
+                  }));
+                }}
+              />
               <select
                 className="chat-effort-select"
                 aria-label="快捷切换思考深度"
                 title="思考深度"
                 value={provider?.reasoningEffort || ""}
-                disabled={busy || !provider}
+                disabled={busy || !provider?.model}
                 onChange={(e) => {
                   if (!provider) return;
                   const reasoningEffort = e.target.value as ReasoningEffort;
                   update((s) => ({
                     ...s,
                     providers: s.providers.map((x) =>
-                      x.id === provider.id ? { ...x, reasoningEffort } : x,
+                      x.id === provider.id
+                        ? configureModel(x, { reasoningEffort })
+                        : x,
                     ),
                   }));
                 }}
@@ -982,7 +1263,11 @@ export function ChatWorkspace({
                 ))}
               </select>
             </div>
-            {busy ? (
+            {phase === "正在保存附件" ? (
+              <button className="chat-send" disabled>
+                保存中…
+              </button>
+            ) : busy ? (
               <button
                 className="chat-send"
                 onClick={() => ctrl.current?.abort()}
@@ -993,7 +1278,7 @@ export function ChatWorkspace({
             ) : (
               <button
                 className="chat-send"
-                disabled={!draft.trim()}
+                disabled={!canSend}
                 onClick={submit}
               >
                 <ArrowUp size={16} />
@@ -1019,6 +1304,7 @@ export function ChatWorkspace({
           }}
           onRestore={(next) => {
             clear();
+            pendingReads.current.clear();
             setDrafts({});
             update(() => next);
             setSavable(true);
@@ -1063,6 +1349,20 @@ export function ChatWorkspace({
       {edit && (
         <ChatDialog title="编辑并重发" small onClose={() => setEdit(null)}>
           <div className="chat-form">
+            <AttachmentList
+              files={edit.attachments ?? []}
+              onRemove={(id) =>
+                setEdit({
+                  ...edit,
+                  attachments: edit.attachments?.filter((f) => f.id !== id),
+                })
+              }
+            />
+            {editVisionBlocked && (
+              <p className="chat-file-status" role="status">
+                请移除图片或 PDF，或关闭此窗口切换到视觉模型。
+              </p>
+            )}
             <textarea
               aria-label="编辑消息正文"
               rows={6}
@@ -1070,16 +1370,10 @@ export function ChatWorkspace({
               onChange={(e) => setEditText(e.target.value)}
             />
             <div className="chat-tools">
-              <button
-                disabled={!editText.trim()}
-                onClick={() => resend("fork")}
-              >
+              <button disabled={!canResend} onClick={() => resend("fork")}>
                 新建分支发送
               </button>
-              <button
-                disabled={!editText.trim()}
-                onClick={() => resend("rollback")}
-              >
+              <button disabled={!canResend} onClick={() => resend("rollback")}>
                 回滚并重发
               </button>
             </div>

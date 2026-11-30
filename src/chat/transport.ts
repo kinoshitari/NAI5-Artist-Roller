@@ -126,11 +126,13 @@ export async function request(
         ? "检查 API Key 与模型权限"
         : res.status === 429
           ? "额度或请求频率受限"
-          : res.status === 404
-            ? "检查服务地址、接口路径与模型 ID"
-            : res.status === 400
-              ? "检查模型及采样参数"
-              : "检查目标服务与网络";
+          : res.status === 413
+            ? "请求超过大小限制，请缩小附件或减少上下文消息数"
+            : res.status === 404
+              ? "检查服务地址、接口路径与模型 ID"
+              : res.status === 400
+                ? "检查模型及采样参数"
+                : "检查目标服务与网络";
     throw new Error(`HTTP ${res.status} · ${hint}`);
   }
   return res;

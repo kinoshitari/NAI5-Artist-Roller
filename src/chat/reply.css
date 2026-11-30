@@ -1,0 +1,213 @@
+.chat-markdown {
+  min-width: 0;
+  white-space: normal;
+  line-height: 1.65;
+}
+.chat-markdown p {
+  margin: 0.5em 0;
+  white-space: pre-line;
+  line-height: inherit;
+}
+.chat-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0.9em 0 0.35em;
+  font-size: 1.08em;
+  font-weight: 600;
+}
+.chat-markdown :is(h1, h2) {
+  font-size: 1.2em;
+}
+.chat-markdown ul,
+.chat-markdown ol {
+  padding-left: 1.6em;
+  margin: 0.4em 0;
+}
+.chat-markdown blockquote {
+  margin: 0.5em 0;
+  padding: 0 0.8em;
+  border-left: 2px solid #8f815d;
+  color: #d0cfc9;
+}
+.chat-markdown a {
+  color: #e4cd96;
+  text-decoration: underline;
+}
+.chat-markdown :not(pre) > code {
+  background: #353837;
+  padding: 0.07em 0.3em;
+  font-size: 0.94em;
+}
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+.chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+.chat-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-block: 0.65em;
+}
+.chat-markdown table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+.chat-markdown th,
+.chat-markdown td {
+  border: 1px solid #4e5354;
+  padding: 0.28em 0.65em;
+}
+.chat-markdown th {
+  background: #343732;
+}
+
+.chat-code {
+  min-width: 0;
+  margin: 0.75em 0;
+  border: 1px solid #52575a;
+  background: #191c1e;
+}
+.chat-code-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 10px;
+  color: #c5b892;
+  background: #303332;
+}
+.chat-code-language {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font:
+    12px/1.5 Consolas,
+    monospace;
+  overflow-wrap: anywhere;
+}
+.chat-code-language svg {
+  flex: none;
+}
+.chat-code .code-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 28px;
+  min-height: 27px;
+  padding: 3px 6px;
+  font-size: 12px;
+  color: #c5c8c8;
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+.chat-code .code-tool:hover,
+.chat-code .code-tool[aria-pressed="true"] {
+  color: #f1d6a0;
+  border-color: #666051;
+  background: #413d33;
+}
+.chat-code pre {
+  margin: 0;
+  padding: 8px 0;
+  max-height: min(52vh, 32rem);
+  overflow: auto;
+}
+.chat-code pre:focus-visible {
+  outline: 1px solid #b5aa8d;
+  outline-offset: -1px;
+}
+.chat-code pre code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  color: #e2e2dc;
+  font:
+    14px/1.65 Consolas,
+    "SFMono-Regular",
+    monospace;
+}
+.chat-code-line {
+  display: flex;
+}
+.chat-code-number {
+  box-sizing: content-box;
+  flex: none;
+  padding-right: 9px;
+  color: #8d928d;
+  text-align: right;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.chat-code-source {
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 4;
+  padding-right: 10px;
+}
+.chat-code.wrapped pre code {
+  width: 100%;
+}
+.chat-code.wrapped .chat-code-source {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-live-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #d6c79e;
+  font-variant-numeric: tabular-nums;
+}
+.chat-receipt {
+  margin: 10px 0 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--row-line);
+  font:
+    12px/1.6 Consolas,
+    ui-monospace,
+    monospace;
+  color: #b7bdbe;
+  user-select: text;
+}
+.chat-receipt-model {
+  color: #c5bca5;
+  overflow-wrap: anywhere;
+}
+.chat-receipt-values,
+.chat-usage-detail > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  align-items: baseline;
+}
+.chat-usage-detail summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  list-style: none;
+  cursor: pointer;
+}
+.chat-usage-detail summary::-webkit-details-marker {
+  display: none;
+}
+.chat-usage-detail[open] summary svg {
+  transform: rotate(180deg);
+}
+.chat-usage-detail > div {
+  color: #cbbf9f;
+}
+@media (max-width: 960px) {
+  .chat-code .code-tool {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .chat-receipt {
+    font-size: 13px;
+  }
+  .chat-usage-detail summary {
+    min-height: 30px;
+  }
+}

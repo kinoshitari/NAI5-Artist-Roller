@@ -16,9 +16,12 @@
   },
   "dependencies": {
     "@capacitor/core": "^8.6.2",
+    "fflate": "0.8.3",
     "lucide-react": "^1.77.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@capacitor/android": "^8.6.2",

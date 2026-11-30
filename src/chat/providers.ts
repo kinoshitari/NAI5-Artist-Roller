@@ -1,13 +1,18 @@
 import type {
   Provider,
+  AttachmentData,
   Protocol,
   ReasoningEffort,
   Role,
   RollerOutput,
+  TokenUsage,
 } from "./types";
 import { uid } from "./types";
 import { headerMap, httpUrl, request } from "./transport";
 import type { WireRequest } from "./transport";
+import { activeModel } from "./model-library";
+import { usageReader } from "./usage";
+import { dataUrl, visionHint } from "./attachments";
 
 export const protocols: Record<Protocol, [string, string, string]> = {
   openai: ["OpenAI 兼容", "https://api.openai.com/v1", "gpt-4o-mini"],
@@ -95,6 +100,52 @@ function headers(p: Provider) {
 export interface Turn {
   role: Role;
   content: string;
+  attachments?: AttachmentData[];
+}
+
+export function contextWindow<T extends { role: Role }>(
+  p: Provider,
+  history: T[],
+): T[] {
+  const tail = history.slice(-Math.max(1, p.context));
+  if (p.protocol === "anthropic" || p.protocol === "gemini") {
+    const first = tail.findIndex((x) => x.role === "user");
+    if (first > 0) return tail.slice(first);
+  }
+  return tail;
+}
+
+type Part = string | AttachmentData;
+function messageContent(p: Protocol, parts: Part[]) {
+  if (p !== "gemini" && parts.every((x) => typeof x === "string"))
+    return parts.join("\n\n");
+  return parts.map((part) => {
+    if (typeof part === "string") {
+      if (p === "gemini") return { text: part };
+      return {
+        type: p === "openai-responses" ? "input_text" : "text",
+        text: part,
+      };
+    }
+    const { file, data } = part;
+    if (p === "gemini") return { inlineData: { mimeType: file.mime, data } };
+    if (p === "anthropic")
+      return {
+        type: file.kind === "image" ? "image" : "document",
+        ...(file.kind === "pdf" ? { title: file.name } : {}),
+        source: { type: "base64", media_type: file.mime, data },
+      };
+    const url = dataUrl(part);
+    if (file.kind === "pdf") {
+      const doc = { filename: file.name, file_data: url };
+      return p === "openai-responses"
+        ? { type: "input_file", ...doc }
+        : { type: "file", file: doc };
+    }
+    return p === "openai-responses"
+      ? { type: "input_image", image_url: url }
+      : { type: "image_url", image_url: { url } };
+  });
 }
 function number(
   raw: string,
@@ -139,18 +190,30 @@ export function buildChatRequest(
   );
   const effort = p.reasoningEffort || "";
   const budget = effort ? thinkingBudget[effort] : undefined;
-  let msgs = history.slice(-Math.max(1, p.context));
-  if (p.protocol === "anthropic" || p.protocol === "gemini") {
-    // Do not start a truncated context with an orphan model answer.
-    const first = msgs.findIndex((x) => x.role === "user");
-    if (first >= 0) msgs = msgs.slice(first);
-    msgs = msgs.reduce<Turn[]>((a, x) => {
-      const prev = a.at(-1);
-      if (prev?.role === x.role) prev.content += "\n\n" + x.content;
-      else a.push({ ...x });
-      return a;
-    }, []);
+  const turns: { role: Role; parts: Part[] }[] = [];
+  for (const turn of contextWindow(p, history)) {
+    const parts: Part[] = [];
+    for (const a of turn.attachments ?? []) {
+      if (a.file.kind === "text")
+        parts.push("附件「" + a.file.name + "」\n" + a.data);
+      else {
+        if (!activeModel(p)?.vision) throw new Error(visionHint);
+        parts.push(a);
+      }
+    }
+    if (turn.content || !parts.length) parts.push(turn.content);
+    const prev = turns.at(-1);
+    if (
+      prev?.role === turn.role &&
+      (p.protocol === "anthropic" || p.protocol === "gemini")
+    )
+      prev.parts.push(...parts);
+    else turns.push({ role: turn.role, parts });
   }
+  const msgs = turns.map(({ role, parts }) => ({
+    role,
+    content: messageContent(p.protocol, parts),
+  }));
   let suffix: string, body: unknown;
   if (p.protocol === "anthropic") {
     suffix = "/messages";
@@ -162,9 +225,7 @@ export function buildChatRequest(
       temperature,
       top_p: topP,
       max_tokens: max ?? (budget ? Math.max(4096, budget + 2048) : 4096),
-      thinking: budget
-        ? { type: "enabled", budget_tokens: budget }
-        : undefined,
+      thinking: budget ? { type: "enabled", budget_tokens: budget } : undefined,
     };
   } else if (p.protocol === "gemini") {
     suffix =
@@ -175,7 +236,7 @@ export function buildChatRequest(
       systemInstruction: system ? { parts: [{ text: system }] } : undefined,
       contents: msgs.map((m) => ({
         role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
+        parts: m.content,
       })),
       generationConfig: {
         temperature,
@@ -209,6 +270,9 @@ export function buildChatRequest(
       top_p: topP,
       max_tokens: max,
       reasoning_effort: effort || undefined,
+      ...(p.stream && p.streamUsage !== false
+        ? { stream_options: { include_usage: true } }
+        : {}),
     };
   }
   return {
@@ -372,8 +436,14 @@ export async function generate(
   msgs: Turn[],
   onText: (part: string) => void,
   signal?: AbortSignal,
+  observe?: { onUsage: (usage: TokenUsage) => void; onStream: () => void },
 ) {
   const res = await request(buildChatRequest(p, system, msgs), signal);
+  const readUsage = usageReader(p.protocol);
+  const report = (packet: unknown) => {
+    const usage = readUsage(packet);
+    if (usage) observe?.onUsage(usage);
+  };
   let got = false;
   const add = (t: string) => {
     if (t) {
@@ -385,6 +455,7 @@ export async function generate(
     p.stream &&
     !res.headers.get("content-type")?.includes("application/json")
   ) {
+    observe?.onStream();
     await readSSE(res, (data) => {
       if (data === "[DONE]") return true;
       let json;
@@ -392,6 +463,15 @@ export async function generate(
         json = JSON.parse(data);
       } catch {
         throw new Error("无效的 SSE 数据，检查供应商的流式格式");
+      }
+      report(json);
+      if (
+        p.protocol === "openai-responses" &&
+        json.type === "response.incomplete"
+      ) {
+        if (!got && json.response)
+          add(extract(json.response, p.protocol, false));
+        throw new Error("模型提前结束了本次回复");
       }
       if (
         p.protocol === "openai-responses" &&
@@ -410,7 +490,10 @@ export async function generate(
     } catch {
       throw new Error("模型未返回 JSON；请检查协议和接口地址");
     }
+    report(json);
     add(extract(json, p.protocol, false));
+    if (p.protocol === "openai-responses" && json.status === "incomplete")
+      throw new Error("模型提前结束了本次回复");
   }
   if (!got) throw new Error("模型未返回文本内容");
 }

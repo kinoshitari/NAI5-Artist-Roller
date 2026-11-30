@@ -1,5 +1,5 @@
 import { uid } from "./types";
-import type { Session, Role, ChatNode } from "./types";
+import type { Session, Role, ChatNode, ChatAttachment } from "./types";
 
 export function newSession(name = "新会话", system = ""): Session {
   const id = uid();
@@ -35,7 +35,12 @@ export function append(
   s: Session,
   role: Role,
   text: string,
-  extra: Partial<Pick<ChatNode, "model" | "sources" | "interrupted">> = {},
+  extra: Partial<
+    Pick<
+      ChatNode,
+      "model" | "sources" | "interrupted" | "attachments" | "stats"
+    >
+  > = {},
 ) {
   const id = uid(),
     parentId = s.activeLeafId;
@@ -130,6 +135,7 @@ export function editAndResend(
   id: string,
   text: string,
   mode: "fork" | "rollback",
+  attachments: ChatAttachment[] | undefined = s.nodes[id].attachments,
 ) {
   const n = s.nodes[id];
   if (n.role !== "user") throw new Error("仅可编辑用户消息");
@@ -139,5 +145,6 @@ export function editAndResend(
       : rollback(s, n.parentId),
     "user",
     text,
+    attachments?.length ? { attachments } : {},
   );
 }

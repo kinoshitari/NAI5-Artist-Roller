@@ -13,6 +13,7 @@ import {
   ArrowUp,
   ArrowDown,
   Sparkles,
+  ListRestart,
 } from "lucide-react";
 import { ChatDialog } from "./ChatDialog";
 import type {
@@ -26,6 +27,15 @@ import type {
   Template,
 } from "./types";
 import { uid } from "./types";
+import {
+  activeModel,
+  addModels,
+  configureModel,
+  providerModels,
+  removeActiveModel,
+  selectModel,
+} from "./model-library";
+import { deleteAttachments, storeAttachments } from "./attachment-store";
 import {
   generate,
   newProvider,
@@ -41,7 +51,8 @@ import {
   searchWithProviders,
 } from "./search";
 import { newSession } from "./tree";
-import { builtinTemplates, exportChat, importChat } from "./storage";
+import { builtinTemplates, exportChatBackup, readChatBackup } from "./storage";
+import type { ChatBackup } from "./storage";
 import {
   requestTextDownload,
   shareTextFile,
@@ -199,11 +210,11 @@ export function ChatSettingsModal({
     [templateId, setTemplate] = useState(s.templates[0]?.id || ""),
     [presetIndex, setPresetIndex] = useState(0);
   const [status, setStatus] = useState(""),
-    [models, setModels] = useState<string[]>([]),
+    [newModelId, setNewModelId] = useState(""),
     [testQuery, setTestQuery] = useState("NovelAI"),
     [testing, setTesting] = useState(false);
   const [strip, setStrip] = useState(true),
-    [pending, setPending] = useState<ChatState | null>(null),
+    [pending, setPending] = useState<ChatBackup | null>(null),
     [exported, setExported] = useState(""),
     [confirm, setConfirm] = useState<{ label: string; run: () => void } | null>(
       null,
@@ -215,7 +226,7 @@ export function ChatSettingsModal({
     request.current = null;
     setTesting(false);
     setStatus("");
-    setModels([]);
+    setNewModelId("");
     setConfirm(null);
   };
   const test = async (fn: (signal: AbortSignal) => Promise<string>) => {
@@ -239,10 +250,12 @@ export function ChatSettingsModal({
   const p = s.providers.find((x) => x.id === s.providerId),
     q = s.searchProviders.find((x) => x.id === s.searchId),
     t = s.templates.find((x) => x.id === templateId);
-  function patchP(v: Partial<Provider>) {
+  function patchP(v: Partial<Provider> | ((p: Provider) => Provider)) {
     update((s) => ({
       ...s,
-      providers: s.providers.map((x) => (x.id === p?.id ? { ...x, ...v } : x)),
+      providers: s.providers.map((x) =>
+        x.id === p?.id ? (typeof v === "function" ? v(x) : { ...x, ...v }) : x,
+      ),
     }));
   }
   function patchQ(v: Partial<SearchProvider>) {
@@ -427,6 +440,10 @@ export function ChatSettingsModal({
                         !p.apiKey &&
                         !p.headers.trim() &&
                         p.baseUrl === protocols[p.protocol][1];
+                      const pristine =
+                        unused &&
+                        p.models === undefined &&
+                        p.model === protocols[p.protocol][2];
                       patchP({
                         protocol: proto,
                         name:
@@ -434,10 +451,7 @@ export function ChatSettingsModal({
                             ? next.name
                             : p.name,
                         ...(unused ? { baseUrl: next.baseUrl } : {}),
-                        model:
-                          p.model === protocols[p.protocol][2]
-                            ? next.model
-                            : p.model,
+                        ...(pristine ? { model: next.model } : {}),
                       });
                     }}
                   >
@@ -452,7 +466,7 @@ export function ChatSettingsModal({
                   "Base URL",
                   p.baseUrl,
                   (v) => {
-                    setModels([]);
+                    reset();
                     patchP({ baseUrl: v });
                   },
                   true,
@@ -461,62 +475,133 @@ export function ChatSettingsModal({
                   value={p.apiKey}
                   set={(apiKey) => patchP({ apiKey })}
                 />
-                <Field label="模型 ID" wide>
-                  <span className="chat-inline">
-                    <input
-                      aria-label="模型 ID"
-                      value={p.model}
-                      onChange={(e) => patchP({ model: e.target.value })}
-                      placeholder="手填模型 ID 或拉取列表"
-                    />
+                <section className="chat-model-library span-two">
+                  <div className="chat-section-line">
+                    <h3>
+                      模型列表 <small>{providerModels(p).length}</small>
+                    </h3>
                     <button
                       disabled={testing}
                       onClick={() =>
                         void test(async (signal) => {
-                          const list = await listModels(p, signal);
-                          if (!signal.aborted) setModels(list);
-                          return "已拉取 " + list.length + " 个模型";
+                          const ids = await listModels(p, signal);
+                          if (!signal.aborted)
+                            patchP((latest) => addModels(latest, ids));
+                          return (
+                            "已拉取 " + ids.length + " 个模型，可在输入栏切换"
+                          );
                         })
                       }
                     >
+                      <ListRestart size={15} />
                       拉取模型
                     </button>
-                  </span>
-                </Field>
-                {!!models.length && (
-                  <Field label="可用模型" wide>
+                  </div>
+                  <div className="chat-inline">
                     <select
                       aria-label="可用模型"
-                      value={models.includes(p.model) ? p.model : ""}
-                      onChange={(e) => patchP({ model: e.target.value })}
+                      value={p.model.trim()}
+                      onChange={(e) => patchP(selectModel(p, e.target.value))}
                     >
-                      <option value="">选择模型…</option>
-                      {models.map((x) => (
-                        <option key={x}>{x}</option>
+                      {!p.model && <option value="">还没有模型</option>}
+                      {providerModels(p).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id}
+                        </option>
                       ))}
                     </select>
-                  </Field>
-                )}
-                <Field label="思考深度" wide>
-                  <select
-                    aria-label="思考深度"
-                    value={p.reasoningEffort || ""}
-                    onChange={(e) =>
-                      patchP({
-                        reasoningEffort: e.target.value as ReasoningEffort,
-                      })
-                    }
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="移除当前模型"
+                      title="移除当前模型"
+                      disabled={!p.model}
+                      onClick={() => patchP(removeActiveModel(p))}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                  <form
+                    className="chat-inline"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const id = newModelId.trim();
+                      if (!id) return;
+                      patchP(selectModel(addModels(p, [id]), id));
+                      setNewModelId("");
+                      setStatus("");
+                    }}
                   >
-                    {reasoningEfforts.map(([val, label]) => (
-                      <option key={val || "default"} value={val}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                    <input
+                      aria-label="模型 ID"
+                      placeholder="手动添加模型 ID"
+                      spellCheck={false}
+                      value={newModelId}
+                      onChange={(e) => setNewModelId(e.target.value)}
+                    />
+                    <button type="submit" disabled={!newModelId.trim()}>
+                      <Plus size={15} />
+                      添加模型
+                    </button>
+                  </form>
+                  <div className="chat-model-settings">
+                    <label
+                      className="chat-check"
+                      title="所选模型可以接收图片和 PDF"
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!p.model}
+                        checked={activeModel(p)?.vision ?? false}
+                        onChange={(e) =>
+                          patchP(
+                            configureModel(p, { vision: e.target.checked }),
+                          )
+                        }
+                      />
+                      支持视觉
+                    </label>
+                    <Field label="思考深度">
+                      <select
+                        aria-label="思考深度"
+                        disabled={!p.model}
+                        value={p.reasoningEffort || ""}
+                        onChange={(e) =>
+                          patchP(
+                            configureModel(p, {
+                              reasoningEffort: e.target
+                                .value as ReasoningEffort,
+                            }),
+                          )
+                        }
+                      >
+                        {reasoningEfforts.map(([val, label]) => (
+                          <option key={val || "default"} value={val}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  </div>
+                </section>
                 <details className="span-two chat-details">
                   <summary>请求头与生成参数</summary>
                   <div className="chat-grid">
+                    {p.protocol === "openai" && p.stream && (
+                      <label
+                        className="chat-check span-two"
+                        title="中转服务拒绝 stream_options 时可关闭"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={p.streamUsage !== false}
+                          onChange={(e) =>
+                            patchP({ streamUsage: e.target.checked })
+                          }
+                        />
+                        请求流式 token 用量
+                      </label>
+                    )}
                     {text(
                       "自定义请求头（JSON）",
                       p.headers,
@@ -1014,12 +1099,13 @@ export function ChatSettingsModal({
           <>
             <h3>聊天数据备份</h3>
             <p>
-              包含会话、分支、提示词和供应商配置。画师调配台的备份单独管理。
+              包含会话、分支、附件、提示词和供应商配置。画师调配台的备份单独管理。
             </p>
             <label className="chat-check">
               <input
                 type="checkbox"
                 checked={strip}
+                disabled={testing}
                 onChange={(e) => {
                   setStrip(e.target.checked);
                   setExported("");
@@ -1034,15 +1120,17 @@ export function ChatSettingsModal({
             </small>
             <div className="chat-tools">
               <button
-                onClick={() => {
-                  const data = exportChat(s, strip);
-                  setExported(data);
-                  setStatus(
-                    requestTextDownload(exportFile(data))
+                disabled={testing}
+                onClick={() =>
+                  void test(async (signal) => {
+                    const data = await exportChatBackup(s, strip);
+                    if (signal.aborted) return "";
+                    setExported(data);
+                    return requestTextDownload(exportFile(data))
                       ? "已请求下载聊天备份"
-                      : "可复制备份文本或保存 / 分享",
-                  );
-                }}
+                      : "可复制备份文本或保存 / 分享";
+                  })
+                }
               >
                 导出聊天备份
               </button>
@@ -1051,13 +1139,14 @@ export function ChatSettingsModal({
                 <input
                   type="file"
                   aria-label="导入聊天备份"
+                  disabled={testing}
                   accept=".json,application/json"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     e.target.value = "";
                     if (!file) return;
                     try {
-                      setPending(importChat(await file.text()));
+                      setPending(readChatBackup(await file.text()));
                       setStatus("");
                     } catch (err) {
                       setPending(null);
@@ -1105,19 +1194,37 @@ export function ChatSettingsModal({
             {pending && (
               <div className="chat-confirm">
                 <p>
-                  将用备份中的 {pending.sessions.length}{" "}
+                  将用备份中的 {pending.state.sessions.length}{" "}
                   个会话及供应商设置替换当前聊天数据。发送前请核对服务地址。
                 </p>
                 <button
-                  onClick={() => {
-                    onRestore(pending);
-                    setPending(null);
-                    onClose();
-                  }}
+                  disabled={testing}
+                  onClick={() =>
+                    void test(async (signal) => {
+                      await storeAttachments(pending.files);
+                      if (signal.aborted) {
+                        await deleteAttachments(
+                          pending.files.map((f) => f.file.id),
+                        );
+                        return "";
+                      }
+                      onRestore(pending.state);
+                      setPending(null);
+                      onClose();
+                      return "";
+                    })
+                  }
                 >
                   确认恢复
                 </button>{" "}
-                <button onClick={() => setPending(null)}>取消</button>
+                <button
+                  onClick={() => {
+                    reset();
+                    setPending(null);
+                  }}
+                >
+                  取消
+                </button>
               </div>
             )}
           </>
