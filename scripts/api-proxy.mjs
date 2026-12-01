@@ -3,7 +3,8 @@ import { pipeline } from "node:stream/promises";
 
 const hosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const localIPs = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
-const fail = (res, status, error) => {
+const requestLimit = 64 * 1024 * 1024;
+const fail = (res, status, error, details) => {
   if (res.destroyed) return;
   if (res.headersSent) {
     res.destroy();
@@ -13,7 +14,7 @@ const fail = (res, status, error) => {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
   });
-  res.end(JSON.stringify({ error }));
+  res.end(JSON.stringify({ error, ...details }));
 };
 export async function handleApiProxy(req, res) {
   // Loopback + exact Origin/Host + JSON: a website may not use this endpoint as a LAN relay.
@@ -44,14 +45,24 @@ export async function handleApiProxy(req, res) {
     fail(res, 415, "需要 JSON");
     return;
   }
+  const declared = Number(req.headers["content-length"]);
+  const rejectSize = () => fail(res, 413, "请求过大", {
+    source: "local-proxy",
+    limitBytes: requestLimit,
+    requestBytes: Number.isSafeInteger(declared) ? declared : undefined,
+  });
+  if (declared > requestLimit) {
+    rejectSize();
+    return;
+  }
   let spec, target, headers;
   try {
     const chunks = [];
     let bytes = 0;
     for await (const chunk of req) {
       bytes += chunk.length;
-      if (bytes > 8 * 1024 * 1024) {
-        fail(res, 413, "请求过大");
+      if (bytes > requestLimit) {
+        rejectSize();
         return;
       }
       chunks.push(chunk);
@@ -94,19 +105,28 @@ export async function handleApiProxy(req, res) {
     return;
   }
   try {
+    const body = spec.method === "POST" ? JSON.stringify(spec.body) : undefined;
     const upstream = await fetch(target, {
       method: spec.method,
       headers,
       signal: controller.signal,
-      body:
-        spec.method === "POST" && spec.body !== undefined
-          ? JSON.stringify(spec.body)
-          : undefined,
+      body,
       redirect: "error",
     });
     if (!upstream.ok) {
-      await upstream.body?.cancel();
-      fail(res, upstream.status, "上游服务拒绝请求");
+      if (spec.body?.previous_response_id && [400, 404].includes(upstream.status)) {
+        const detail = await upstream.json().catch(() => null);
+        if ((detail?.error?.code ?? detail?.code) === "previous_response_not_found") {
+          fail(res, upstream.status, "上一轮响应已过期", { code: "previous_response_not_found" });
+          return;
+        }
+      } else await upstream.body?.cancel();
+      fail(res, upstream.status, "上游服务拒绝请求",
+        upstream.status === 413 ? {
+          source: "upstream",
+          requestBytes: body === undefined ? undefined : Buffer.byteLength(body),
+        } : undefined,
+      );
       return;
     }
     // Only serve returned bytes as data, never executable same-origin HTML.

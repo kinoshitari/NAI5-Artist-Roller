@@ -106,6 +106,7 @@ export interface HistoryEntry {
   favorite: boolean;
   note?: string;
   referenceImage?: string;
+  favoriteEditedAt?: number;
   result: Result;
   settings: Settings;
   preset: Preset | null;

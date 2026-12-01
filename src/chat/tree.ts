@@ -7,6 +7,7 @@ export function newSession(name = "新会话", system = ""): Session {
     id: uid(),
     name,
     system,
+    sendMode: "scaled",
     nodes: {},
     branches: [{ id, name: "主线", leafId: null }],
     activeBranchId: id,
@@ -38,7 +39,12 @@ export function append(
   extra: Partial<
     Pick<
       ChatNode,
-      "model" | "sources" | "interrupted" | "attachments" | "stats"
+      | "model"
+      | "sources"
+      | "interrupted"
+      | "attachments"
+      | "stats"
+      | "reasoningSummary"
     >
   > = {},
 ) {

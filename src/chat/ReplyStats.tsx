@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, Timer } from "lucide-react";
+import { ChevronDown, ChevronRight, Timer } from "lucide-react";
+import { AssistantReply } from "./AssistantReply";
 import type { ReplyStats } from "./types";
 
 function duration(ms: number) {
@@ -38,6 +39,31 @@ export function LiveReplyStatus({
   );
 }
 
+export function ReasoningSummary({
+  text,
+  firstMs,
+  live = false,
+}: {
+  text: string;
+  firstMs?: number;
+  live?: boolean;
+}) {
+  return (
+    <details className="chat-reasoning" open={live || undefined}>
+      <summary>
+        <ChevronRight size={15} aria-hidden />
+        推理摘要
+        {firstMs !== undefined && (
+          <small title="从模型请求发出到首段摘要到达">
+            首段 {duration(firstMs)}
+          </small>
+        )}
+      </summary>
+      <AssistantReply text={text} />
+    </details>
+  );
+}
+
 export function ReplyReceipt({
   stats,
   model,
@@ -71,6 +97,12 @@ export function ReplyReceipt({
         {stats.provider}
         {model && " (" + model + ")"}
       </div>
+      {stats.fastRequested && (
+        <div className="chat-receipt-speed">
+          已请求 Fast · {stats.reportedTier ? "服务返回 " + stats.reportedTier : "服务未报告档位"}
+        </div>
+      )}
+      {stats.contextNote && <div>{stats.contextNote}</div>}
       <div className="chat-receipt-values">
         {stats.firstTextMs !== undefined && (
           <span title={firstTextLabel}>

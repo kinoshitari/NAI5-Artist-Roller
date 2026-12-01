@@ -161,6 +161,37 @@
   color: #d6c79e;
   font-variant-numeric: tabular-nums;
 }
+.chat-reasoning {
+  margin: 6px 0 8px;
+  padding-inline-start: 9px;
+  border-inline-start: 2px solid #897650;
+  min-width: 0;
+}
+.chat-reasoning > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: #dbc99e;
+  font-size: 14px;
+  list-style: none;
+  cursor: pointer;
+}
+.chat-reasoning > summary::-webkit-details-marker {
+  display: none;
+}
+.chat-reasoning[open] > summary svg {
+  transform: rotate(90deg);
+}
+.chat-reasoning > summary small {
+  color: #b4b7b6;
+  font-variant-numeric: tabular-nums;
+}
+.chat-reasoning .chat-markdown {
+  margin: 2px 0 6px;
+  color: #c8ccca;
+  overflow-wrap: anywhere;
+}
 .chat-receipt {
   margin: 10px 0 2px;
   padding-top: 6px;
@@ -200,6 +231,9 @@
   color: #cbbf9f;
 }
 @media (max-width: 960px) {
+  .chat-reasoning > summary {
+    min-height: 44px;
+  }
   .chat-code .code-tool {
     min-width: 44px;
     min-height: 44px;

@@ -18,6 +18,24 @@ export function activeModel(p: Provider) {
   return providerModels(p).find((m) => m.id === p.model.trim());
 }
 
+export function usesFastTier(p: Provider) {
+  return p.protocol === "openai-responses" && activeModel(p)?.requestFast === true;
+}
+
+export function usesResponseContinuation(p: Provider) {
+  if (p.protocol !== "openai-responses") return false;
+  const configured = activeModel(p)?.continueResponses;
+  if (configured !== undefined) return configured;
+  if (!p.model.startsWith("codex/")) return false;
+  try {
+    const url = new URL(p.baseUrl.trim());
+    const local = /^(?:localhost|\[::1\]|(?:127|10)(?:\.\d+){3}|192\.168(?:\.\d+){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d+){2})$/.test(url.hostname);
+    return local && url.port === "3425" && ["/v1", "/v1/"].includes(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function selectModel(p: Provider, id: string): Provider {
   const models = providerModels(p);
   const model = models.find((m) => m.id === id);

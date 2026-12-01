@@ -35,6 +35,12 @@ const readyToThink = new Promise((resolve) => {
 });
 let sentFirst = false;
 let directoryReads = 0;
+let mockRequestLimit = Infinity;
+let continuationFault;
+let searchRequests = 0;
+const reasoningNote = "先比较路灯和橱窗的色温，再检查湿地上的投影方向。";
+const summaryItem = { type: "reasoning", summary: [{ type: "summary_text", text: reasoningNote }] };
+let finishSummaryReply;
 let failSearch = false,
   release;
 const mock = createServer(async (req, res) => {
@@ -47,6 +53,7 @@ const mock = createServer(async (req, res) => {
     return;
   }
   if (req.url.startsWith("/search")) {
+    searchRequests++;
     res.writeHead(failSearch ? 503 : 200, {
       "Content-Type": "application/json",
     });
@@ -72,13 +79,27 @@ const mock = createServer(async (req, res) => {
   for await (const part of req) body += part;
   const data = JSON.parse(body);
   calls.push(data);
+  if (data.previous_response_id && continuationFault) {
+    const code = continuationFault;
+    continuationFault = undefined;
+    res.writeHead(code === "previous_response_not_found" ? 400 : 502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: { code } }));
+    return;
+  }
+  if (Buffer.byteLength(body) > mockRequestLimit) {
+    res.writeHead(413);
+    res.end();
+    return;
+  }
   if (!data.stream) {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify(
         req.url === "/v1/responses"
           ? {
+              status: "completed", id: "fixture-" + calls.length, service_tier: "default",
               output_text: "已收到这轮消息",
+              ...(data.reasoning?.summary === "auto" ? { output: [summaryItem] } : {}),
               usage: {
                 input_tokens: 19,
                 output_tokens: 4,
@@ -93,6 +114,16 @@ const mock = createServer(async (req, res) => {
   }
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   res.flushHeaders();
+  if (req.url === "/v1/responses" && data.reasoning?.summary === "auto") {
+    const send = (event) => res.write("data: " + JSON.stringify(event) + "\n\n");
+    send({ type: "response.reasoning_summary_text.delta", output_index: 0, summary_index: 0, delta: reasoningNote });
+    finishSummaryReply = () => {
+      send({ type: "response.output_text.delta", delta: "用暖色路灯作主光，橱窗的冷光作补光。" });
+      send({ type: "response.completed", response: { output: [summaryItem] } });
+      res.end();
+    };
+    return;
+  }
   const frame = (content) =>
     "data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + "\n\n";
   const begin = () => res.write(frame("可以先保留主画师，"));
@@ -331,12 +362,14 @@ try {
   await label("接口协议").selectOption("openai-responses");
   await label("可用模型").selectOption("studio-vision");
   await label("支持视觉").check();
+  await label("推理摘要").check();
   await label("思考深度").selectOption("high");
   await label("流式输出").uncheck();
   await label("模型 ID").fill("studio-manual");
   await btn("添加模型").click();
   assert.equal(await label("可用模型").inputValue(), "studio-manual");
   assert.equal(await label("支持视觉").isChecked(), false);
+  assert.equal(await label("推理摘要").isChecked(), false);
   await label("可用模型").selectOption("studio-test");
   await btn("关闭弹窗").click();
   const picker = () => page.getByRole("dialog", { name: "选择聊天模型" });
@@ -418,6 +451,12 @@ try {
   );
   assert.equal(received.model, "studio-vision");
   assert.equal(received.reasoning.effort, "high");
+  assert.equal(received.reasoning.summary, "auto");
+  const savedSummary = page.locator("article.assistant .chat-reasoning").last();
+  assert.equal(await savedSummary.getAttribute("open"), null);
+  await savedSummary.locator("summary").click();
+  await savedSummary.getByText(reasoningNote).waitFor();
+  assert.equal(await savedSummary.locator("summary small").count(), 0);
   assert(
     received.input[0].content.some(
       (p) =>
@@ -445,6 +484,7 @@ try {
       document.querySelectorAll("article.assistant .chat-turn").length === 2,
   );
   assert.equal(calls.at(-1).model, "studio-test");
+  assert(!JSON.stringify(calls.at(-1).input).includes(reasoningNote));
   assert(!JSON.stringify(calls.at(-1).input).includes("base64,"));
   assert(JSON.stringify(calls.at(-1).input).includes("琥珀色"));
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -520,9 +560,197 @@ try {
       .length,
     2,
   );
+  await btn("新建会话").click();
+  await choose("studio-vision");
+  await btn("聊天设置").click();
+  assert(await label("推理摘要").isChecked());
+  await label("流式输出").check();
+  await btn("关闭弹窗").click();
+  await label("聊天消息").fill("雨夜街景里，路灯和橱窗分别应该怎么打光？");
+  await btn("发送").click();
+  const lastSummary = page.locator("article.assistant .chat-reasoning").last();
+  await lastSummary.getByText(reasoningNote).waitFor();
+  assert(await lastSummary.evaluate((panel) => panel.open));
+  await btn("停止生成").click();
+  await btn("重试").waitFor();
+  const currentReply = async () => {
+    const chat = await state();
+    const session = chat.sessions.find((entry) => entry.id === chat.sessionId);
+    return session.nodes[session.activeLeafId];
+  };
+  const stopped = await currentReply();
+  assert(stopped.interrupted && !stopped.text && stopped.reasoningSummary === reasoningNote);
+  assert.equal(stopped.stats.firstTextMs, undefined);
+  await btn("重试").click();
+  await lastSummary.getByText(reasoningNote).waitFor();
+  await page.getByText(/正在思考 ·/).waitFor();
+  await page.screenshot({ path: path.join(out, "reasoning-live.png") });
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: path.join(out, "reasoning-live-360.png") });
+  finishSummaryReply();
+  await btn("停止生成").waitFor({ state: "hidden" });
+  const finished = await currentReply();
+  assert.equal(finished.text, "用暖色路灯作主光，橱窗的冷光作补光。");
+  assert.equal(finished.reasoningSummary, reasoningNote);
+  assert(finished.stats.firstTextMs > finished.stats.firstSummaryMs);
+  assert.equal(await lastSummary.getAttribute("open"), null);
+  await page.reload();
+  await btn("AI 聊天").click();
+  await lastSummary.locator("summary").click();
+  await lastSummary.getByText(reasoningNote).waitFor();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await btn("新建会话").click();
+  await btn("聊天设置").click();
+  await label("流式输出").uncheck();
+  await btn("关闭弹窗").click();
+  failSearch = false;
+  if (await btn("联网检索").getAttribute("aria-pressed") === "true")
+    await btn("联网检索").click();
+  const oldText = "旧图开头" + "蓝色".repeat(600) + "旧图中部细节" + "橙色".repeat(600) + "旧图结尾";
+  const attach = (name) => compose.locator('input[type="file"]').setInputFiles({ ...imageFile, name });
+  const replyAt = (index) => page.locator("article.assistant").nth(index)
+    .getByText("已收到这轮消息", { exact: true }).waitFor();
+  await label("聊天消息").fill(oldText);
+  await attach("旧图.png");
+  await btn("发送").click();
+  await replyAt(0);
+  await btn("联网检索").click();
+  mockRequestLimit = Buffer.byteLength(JSON.stringify(calls.at(-1))) + 128;
+  const beforeFailure = calls.length;
+  await label("聊天消息").fill("比较第二张色板");
+  await attach("第二张.png");
+  await btn("发送").click();
+  await page.getByText(/HTTP 413 · 接口服务拒绝了过大的请求/).waitFor();
+  assert.equal(calls.length, beforeFailure + 1);
+  const rejected = calls.at(-1);
+  const searchesAtError = searchRequests;
+  await btn("仅发本轮重试").click();
+  await replyAt(1);
+  assert.equal(searchRequests, searchesAtError);
+  assert.deepEqual(calls.at(-1).input, rejected.input.slice(-1));
+  assert.equal(calls.at(-1).instructions, rejected.instructions);
+  assert.equal((await currentReply()).stats.contextNote, "仅使用本轮消息和附件");
+
+  await label("聊天消息").fill("以本轮色板为准");
+  await attach("本轮.png");
+  await btn("上下文设置").click();
+  await label("发送消息上限（含本条）").fill("12");
+  await label("自动压缩历史").check();
+  await label("文本阈值（tokens）").fill("256");
+  await label("保留最近原文（条）").fill("1");
+  await label("上下文预览").getByText(/2 个历史附件仅发文件名/).waitFor();
+  await page.locator(".chat-dialog").screenshot({ path: path.join(out, "context-settings.png") });
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.locator(".chat-dialog").screenshot({ path: path.join(out, "context-settings-360.png") });
+  await btn("关闭弹窗").click();
+  await btn("发送").click();
+  await replyAt(2);
+  const compact = JSON.stringify(calls.at(-1).input);
+  assert(!compact.includes("旧图中部细节") && compact.includes("旧图开头") && compact.includes("旧图结尾"));
+  assert(compact.includes("旧图.png") && compact.includes("第二张.png"));
+  assert.equal(compact.split("data:image/png;base64,").length - 1, 1);
+  assert((await currentReply()).stats.contextNote.includes("2 个历史附件"));
+  const saved = await state();
+  const savedNodes = Object.values(saved.sessions.find((item) => item.id === saved.sessionId).nodes);
+  assert(savedNodes.some((item) => item.text === oldText && item.attachments[0].name === "旧图.png"));
+  await page.reload();
+  await btn("AI 聊天").click();
+  await btn("上下文设置").click();
+  assert(await label("自动压缩历史").isChecked());
+  assert.equal(await label("发送消息上限（含本条）").inputValue(), "12");
+  await btn("关闭弹窗").click();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await btn("新建会话").click();
+  mockRequestLimit = 1;
+  await label("聊天消息").fill("检查本条大小限制");
+  await btn("发送").click();
+  await btn("编辑本条").click();
+  assert.equal(await label("编辑消息正文").inputValue(), "检查本条大小限制");
+  assert.equal(await btn("仅发本轮重试").count(), 0);
+  await btn("关闭弹窗").click();
+  mockRequestLimit = Infinity;
+  await btn("新建会话").click();
+  if (await btn("联网检索").getAttribute("aria-pressed") === "true") await btn("联网检索").click();
+  await btn("聊天设置").click();
+  await label("续接上轮响应").check();
+  await btn("关闭弹窗").click();
+  await btn("上下文设置").click();
+  await label("自动压缩历史").uncheck();
+  await btn("关闭弹窗").click();
+  await label("快捷切换思考深度").selectOption("max");
+  await btn("请求 Fast 优先处理").click();
+  const sendMessage = async (text) => {
+    await label("聊天消息").fill(text);
+    await btn("发送").click();
+  };
+  const begin = calls.length;
+  await attach("续接参考.png");
+  await sendMessage("以这张图为当前场景");
+  await replyAt(0);
+  assert.equal(calls.at(-1).service_tier, "priority");
+  assert.equal(calls.at(-1).reasoning.effort, "max");
+  assert(JSON.stringify(calls.at(-1).input).includes("data:image/png;base64,"));
+  assert(!calls.at(-1).previous_response_id);
+  await label("快捷切换思考深度").selectOption("high");
+  await sendMessage("接着看构图");
+  await replyAt(1);
+  assert.equal(calls.length, begin + 2);
+  assert.equal(calls.at(-1).previous_response_id, "fixture-" + (begin + 1));
+  assert.equal(calls.at(-1).reasoning.effort, "high");
+  assert.deepEqual(calls.at(-1).input, [{role:"user",content:"接着看构图"}]);
+  assert.equal(calls.at(-1).prompt_cache_key, calls[begin].prompt_cache_key);
+  await page.locator("article.assistant").last().getByText("已请求 Fast · 服务返回 default").waitFor();
+  assert((await currentReply()).stats.contextNote.includes("仅传新增消息"));
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: path.join(out, "responses-fast-360.png") });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  continuationFault = "previous_response_not_found";
+  await sendMessage("引用失效后继续");
+  await replyAt(2);
+  assert.equal(calls.length, begin + 4);
+  assert(calls.at(-2).previous_response_id && !calls.at(-1).previous_response_id);
+  assert(JSON.stringify(calls.at(-1).input).includes("data:image/png;base64,"));
+  assert(!(await currentReply()).stats.contextNote?.includes("仅传新增消息"));
+  continuationFault = "server_error";
+  await sendMessage("普通断线只显示一次错误");
+  await page.getByText(/生成失败 · HTTP 502/).waitFor();
+  assert.equal(calls.length, begin + 5);
+  await btn("重试").click();
+  await replyAt(3);
+  await btn("上下文设置").click();
+  await label("发送消息上限（含本条）").fill("1");
+  await btn("关闭弹窗").click();
+  await sendMessage("只采用这一条");
+  await replyAt(4);
+  assert(!calls.at(-1).previous_response_id);
+  assert.deepEqual(calls.at(-1).input, [{role:"user",content:"只采用这一条"}]);
+  assert.equal(calls.at(-1).prompt_cache_key, calls[begin].prompt_cache_key);
+  await btn("上下文设置").click();
+  await label("发送消息上限（含本条）").fill("30");
+  await btn("关闭弹窗").click();
+  await label("本会话发送方式").selectOption("followup");
+  await sendMessage("不再参考旧图，只调整措辞");
+  await replyAt(5);
+  const lightWire = JSON.stringify(calls.at(-1).input);
+  assert(!calls.at(-1).previous_response_id && !lightWire.includes("data:image/"));
+  assert(lightWire.includes("续接参考.png") && lightWire.includes("以这张图为当前场景"));
+  assert.equal(calls.at(-1).reasoning.effort, "high");
+  assert((await currentReply()).stats.contextNote.includes("轻量追问"));
+  await page.reload();
+  await btn("AI 聊天").click();
+  assert.equal(await label("本会话发送方式").inputValue(), "followup");
+  await label("本会话发送方式").selectOption("standard");
+  await sendMessage("再检查原图");
+  await replyAt(6);
+  assert.equal(calls.at(-1).previous_response_id, undefined);
+  assert.equal(calls.at(-1).prompt_cache_key, calls[begin].prompt_cache_key);
+  assert(JSON.stringify(calls.at(-1).input).includes("data:image/png;base64,"));
   assert.deepEqual(errors, []);
   console.log(
-    "PASS 聊天计时、token 与缓存、逐块复制、分支、检索、多模型、附件和备份（桌面与 360/390px）。截图：" +
+    "PASS 聊天计时、摘要、分支、检索、多模型、附件、备份、上下文压缩和 413 恢复（桌面与 360/390px）。截图：" +
       out,
   );
 } catch (e) {

@@ -7,6 +7,16 @@ export interface WireRequest {
   body?: unknown;
   stream?: boolean;
 }
+export class RequestSizeError extends Error {}
+export class PreviousResponseLost extends Error {
+  constructor() { super("上一轮响应已过期"); }
+}
+
+export function formatBytes(bytes: number) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return Math.ceil(bytes / 1024) + " KiB";
+  return +(bytes / (1024 * 1024)).toFixed(2) + " MiB";
+}
 export function httpUrl(raw: string) {
   let url: URL;
   try {
@@ -120,15 +130,32 @@ export async function request(
     );
   }
   if (!res.ok) {
-    await res.body?.cancel();
+    if ((res.status === 400 || res.status === 404) &&
+        r.body && typeof r.body === "object" && "previous_response_id" in r.body) {
+      const detail = await res.json().catch(() => null);
+      if ((detail?.error?.code ?? detail?.code) === "previous_response_not_found")
+        throw new PreviousResponseLost();
+    }
+    if (res.status === 413) {
+      const detail = proxy ? await res.json().catch(() => null) : null;
+      if (!proxy) await res.body?.cancel();
+      const local = detail?.source === "local-proxy";
+      const upstream = !proxy || detail?.source === "upstream";
+      const bytes = proxy ? detail?.requestBytes :
+        r.body === undefined ? undefined : new Blob([JSON.stringify(r.body)]).size;
+      const origin = local && Number.isSafeInteger(detail.limitBytes)
+        ? "本机转发上限 " + formatBytes(detail.limitBytes)
+        : upstream ? "接口服务拒绝了过大的请求" : "请求体积超过限制";
+      const size = Number.isSafeInteger(bytes) ? "（本次 " + formatBytes(bytes) + "）" : "";
+      throw new RequestSizeError("HTTP 413 · " + origin + size);
+    }
+    if (!res.bodyUsed) await res.body?.cancel();
     const hint =
       res.status === 401 || res.status === 403
         ? "检查 API Key 与模型权限"
         : res.status === 429
           ? "额度或请求频率受限"
-          : res.status === 413
-            ? "请求超过大小限制，请缩小附件或减少上下文消息数"
-            : res.status === 404
+          : res.status === 404
               ? "检查服务地址、接口路径与模型 ID"
               : res.status === 400
                 ? "检查模型及采样参数"

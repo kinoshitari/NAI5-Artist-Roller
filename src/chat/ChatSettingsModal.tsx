@@ -8,6 +8,7 @@ import {
   EyeOff,
   Plug,
   Radar,
+  Layers,
   ScrollText,
   Archive,
   ArrowUp,
@@ -16,6 +17,8 @@ import {
   ListRestart,
 } from "lucide-react";
 import { ChatDialog } from "./ChatDialog";
+import { ContextSettings } from "./ContextSettings";
+import type { ContextMessage } from "./context-policy";
 import type {
   ChatState,
   Provider,
@@ -29,6 +32,8 @@ import type {
 import { uid } from "./types";
 import {
   activeModel,
+  usesFastTier,
+  usesResponseContinuation,
   addModels,
   configureModel,
   providerModels,
@@ -60,11 +65,13 @@ import {
   copyTextToClipboard,
 } from "../browser-io";
 
-export type SettingsTab = "model" | "search" | "prompt" | "backup";
+export type SettingsTab = "model" | "context" | "search" | "prompt" | "backup";
 type Props = {
   s: ChatState;
   update: (f: (s: ChatState) => ChatState) => void;
   tab: SettingsTab;
+  contextHistory: ContextMessage[];
+  contextSystem: string;
   onClose: () => void;
   onRestore: (s: ChatState) => void;
   raw?: string;
@@ -194,6 +201,7 @@ function Tools({
 }
 const tabs = [
   ["model", "模型", Plug],
+  ["context", "上下文", Layers],
   ["search", "检索", Radar],
   ["prompt", "提示词", ScrollText],
   ["backup", "备份", Archive],
@@ -202,6 +210,8 @@ export function ChatSettingsModal({
   s,
   update,
   tab: initial,
+  contextHistory,
+  contextSystem,
   onClose,
   onRestore,
   raw,
@@ -219,8 +229,16 @@ export function ChatSettingsModal({
     [confirm, setConfirm] = useState<{ label: string; run: () => void } | null>(
       null,
     );
+  const [deletedSearch, setDeletedSearch] = useState<{
+    item: SearchProvider;
+    index: number;
+  } | null>(null);
   const request = useRef<AbortController | null>(null);
+  const confirmRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (confirm) confirmRef.current?.scrollIntoView({ block: "nearest" });
+  }, [confirm]);
   const reset = () => {
     request.current?.abort();
     request.current = null;
@@ -228,6 +246,7 @@ export function ChatSettingsModal({
     setStatus("");
     setNewModelId("");
     setConfirm(null);
+    setDeletedSearch(null);
   };
   const test = async (fn: (signal: AbortSignal) => Promise<string>) => {
     const c = new AbortController();
@@ -306,6 +325,35 @@ export function ChatSettingsModal({
       searchProviders: [...s.searchProviders, item],
       searchId: item.id,
     }));
+  }
+  function deleteQ(item: SearchProvider, index: number) {
+    reset();
+    update((s) => {
+      const searchProviders = s.searchProviders.filter((x) => x.id !== item.id);
+      const nextId =
+        s.searchId === item.id
+          ? searchProviders[Math.min(index, searchProviders.length - 1)]?.id ||
+            ""
+          : s.searchId;
+      return {
+        ...s,
+        searchProviders,
+        searchId: nextId,
+        searchOn: !!searchProviders.length && s.searchOn,
+      };
+    });
+    setDeletedSearch({ item, index });
+  }
+  function undoDeleteQ() {
+    if (!deletedSearch) return;
+    const { item, index } = deletedSearch;
+    update((s) => {
+      if (s.searchProviders.some((x) => x.id === item.id)) return s;
+      const list = [...s.searchProviders];
+      list.splice(Math.min(index, list.length), 0, item);
+      return { ...s, searchProviders: list, searchId: item.id };
+    });
+    setDeletedSearch(null);
   }
   function addT(item: Template) {
     reset();
@@ -561,6 +609,21 @@ export function ChatSettingsModal({
                       />
                       支持视觉
                     </label>
+                    {p.protocol === "openai-responses" && (
+                      <label className="chat-check" title="向当前模型请求可显示的推理摘要">
+                        <input
+                          type="checkbox"
+                          disabled={!p.model}
+                          checked={!!activeModel(p)?.requestReasoningSummary}
+                          onChange={(e) =>
+                            patchP(configureModel(p, {
+                              requestReasoningSummary: e.target.checked,
+                            }))
+                          }
+                        />
+                        推理摘要
+                      </label>
+                    )}
                     <Field label="思考深度">
                       <select
                         aria-label="思考深度"
@@ -583,6 +646,23 @@ export function ChatSettingsModal({
                       </select>
                     </Field>
                   </div>
+                  {p.protocol === "openai-responses" && (
+                    <div className="chat-response-options">
+                      <label className="chat-check" title="复用上一次完成的回复，向支持的服务只传新增消息">
+                        <input type="checkbox" disabled={!p.model}
+                          checked={usesResponseContinuation(p)}
+                          onChange={(e) => patchP(configureModel(p, { continueResponses: e.target.checked }))}
+                        />
+                        续接上轮响应
+                      </label>
+                      <label className="chat-check" title="发送 service_tier=priority。服务商可能按优先档计费。">
+                        <input type="checkbox" disabled={!p.model} checked={usesFastTier(p)}
+                          onChange={(e) => patchP(configureModel(p, { requestFast: e.target.checked }))}
+                        />
+                        请求 Fast 优先处理
+                      </label>
+                    </div>
+                  )}
                 </section>
                 <details className="span-two chat-details">
                   <summary>请求头与生成参数</summary>
@@ -681,20 +761,17 @@ export function ChatSettingsModal({
             )}
           </>
         )}
+        {tab === "context" && (p ? (
+          <ContextSettings key={p.id} provider={p} messages={contextHistory} system={contextSystem} update={patchP}
+            mode={session.sendMode ?? "standard"} changeMode={(sendMode) =>
+              update((state) => ({ ...state, sessions: state.sessions.map((x) => x.id === session.id ? { ...x, sendMode } : x) }))} />
+        ) : (
+          <button onClick={() => setTab("model")}>先添加模型供应商</button>
+        ))}
         {tab === "search" && (
           <>
             <div className="chat-section-line">
               <h3>检索调度与多源优先级</h3>
-              {q && (
-                <button
-                  className="icon-button"
-                  title="删除检索供应商"
-                  aria-label="删除检索供应商"
-                  onClick={() => remove("q", q.id, q.name)}
-                >
-                  <Trash2 size={16} />
-                </button>
-              )}
             </div>
             <div className="chat-grid chat-search-global">
               <Field label="多源调度模式">
@@ -754,6 +831,11 @@ export function ChatSettingsModal({
                 )}
             </div>
             <div className="chat-search-queue" aria-label="检索源优先级队列">
+              {s.searchProviders.length === 0 && (
+                <small className="chat-search-empty">
+                  暂无检索供应商，可在下方从模板新增。
+                </small>
+              )}
               {s.searchProviders.map((x, idx) => {
                 const enabled = x.enabled !== false;
                 const keyCount = parseApiKeys(x.apiKey).length;
@@ -794,8 +876,17 @@ export function ChatSettingsModal({
                       }}
                     >
                       <span>{x.name}</span>
-                      <small className="chat-search-badge">{badge}</small>
                     </button>
+                    <button
+                      type="button"
+                      className="icon-button chat-search-delete"
+                      title={"删除 " + x.name}
+                      aria-label={"删除 " + x.name}
+                      onClick={() => deleteQ(x, idx)}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                    <small className="chat-search-badge">{badge}</small>
                     <button
                       type="button"
                       className="icon-button"
@@ -820,6 +911,15 @@ export function ChatSettingsModal({
                 );
               })}
             </div>
+            {deletedSearch && (
+              <div className="chat-search-undo" role="status">
+                <span>已删除「{deletedSearch.item.name}」</span>
+                <button type="button" onClick={undoDeleteQ}>
+                  撤销
+                </button>
+              </div>
+            )}
+            {s.searchProviders.length > 0 && (
             <select
               className="chat-full"
               aria-label="当前检索供应商"
@@ -835,6 +935,7 @@ export function ChatSettingsModal({
                 </option>
               ))}
             </select>
+            )}
             <div className="chat-inline chat-add-search">
               <select
                 aria-label="新增检索模板"
@@ -1230,7 +1331,7 @@ export function ChatSettingsModal({
           </>
         )}
         {confirm && (
-          <div className="chat-confirm">
+          <div className="chat-confirm" ref={confirmRef}>
             <p>{confirm.label}</p>
             <button onClick={confirm.run}>确认删除</button>{" "}
             <button onClick={() => setConfirm(null)}>取消</button>

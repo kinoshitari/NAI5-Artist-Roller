@@ -87,9 +87,14 @@ export function validReplyStats(value: unknown): value is ReplyStats {
   const elapsed = count(s?.elapsedMs);
   if (!s || typeof s.provider !== "string" || elapsed === undefined)
     return false;
-  const first = count(s.firstTextMs);
-  if (s.firstTextMs !== undefined && (first === undefined || first > elapsed))
-    return false;
+  if (s.contextNote !== undefined && typeof s.contextNote !== "string") return false;
+  if (s.fastRequested !== undefined && typeof s.fastRequested !== "boolean") return false;
+  if (s.reportedTier !== undefined && typeof s.reportedTier !== "string") return false;
+  for (const value of [s.firstTextMs, s.firstSummaryMs]) {
+    if (value === undefined) continue;
+    const first = count(value);
+    if (first === undefined || first > elapsed) return false;
+  }
   if (s.usage === undefined) return true;
   const usage = fields(s.usage);
   return (

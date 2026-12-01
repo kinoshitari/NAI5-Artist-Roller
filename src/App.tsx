@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   Archive,
+  QrCode,
   MessagesSquare,
   LayoutDashboard,
   ChevronDown,
@@ -71,6 +72,11 @@ import {
 import type { TextFile } from "./browser-io";
 import { FavoriteEditor } from "./FavoriteEditor";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
+import type { SyncChatHandle } from "./chat/ChatWorkspace";
+import { loadChat } from "./chat/storage";
+import { SyncDialog } from "./sync/SyncDialog";
+import { useIncomingInvite } from "./sync/open-invite";
+import { localPort } from "./sync/local";
 import { WebAppTools } from "./WebAppTools";
 import { addTagsToPool, editResultArtist } from "./manual-artists";
 import {
@@ -320,6 +326,17 @@ export default function App() {
     [state, setState] = useState(loaded.state),
     [storageError, setStorageError] = useState(loaded.error),
     [canSave, setCanSave] = useState(!loaded.error);
+  const chatPort = useRef<SyncChatHandle>(null);
+  const [syncInvite, setSyncInvite] = useState<string | null>(null);
+  useIncomingInvite(setSyncInvite);
+  const currentApp = useRef(state); currentApp.current = state;
+  const syncPort = localPort(() => {
+    if (!canSave || storageError) throw new Error("画师存档未能保存，请先在备份中处理");
+    if (chatPort.current) return { app:currentApp.current, chat:chatPort.current.state() };
+    const local = loadChat();
+    if (local.error) throw new Error(local.error);
+    return { app:currentApp.current, chat:local.state };
+  }, next => { setState(next.app); currentApp.current=next.app; chatPort.current?.adopt(next.chat); });
   const [notice, setNotice] = useState(""),
     [actionError, setActionError] = useState(""),
     [tab, setTab] = useState<"config" | "prompt" | "result">("prompt"),
@@ -949,6 +966,7 @@ export default function App() {
       <header className="topbar">
         <h1>NAI5 画师串</h1>
         <nav aria-label="工具">
+          <button className="icon-button" aria-label="设备同步" title="扫码或链接同步收藏和聊天" onClick={()=>setSyncInvite("")}><QrCode size={21}/></button>
           <button className="chat-mode" aria-pressed={chatOpen} onClick={() => { setChatMounted(true); setChatOpen(!chatOpen); }}>
             {chatOpen ? <LayoutDashboard size={16}/> : <MessagesSquare size={16}/>} {chatOpen ? "画师调配台" : "AI 聊天"}
           </button>
@@ -991,7 +1009,8 @@ export default function App() {
           </>}
         </nav>
       </header>
-      {chatMounted && <ChatWorkspace visible={chatOpen} output={{ artists: out.artists, combined: out.combined, preset: out.quality }} />}
+      {syncInvite !== null && <SyncDialog key={syncInvite} initial={syncInvite} port={syncPort} close={()=>setSyncInvite(null)}/>}
+      {chatMounted && <ChatWorkspace syncRef={chatPort} visible={chatOpen} output={{ artists: out.artists, combined: out.combined, preset: out.quality }} />}
       {!chatOpen && <>
       {storageError && (
         <div className="alert" role="alert">
@@ -2543,7 +2562,7 @@ export default function App() {
                 setState((v) => ({
                   ...v,
                   history: v.history.map((h) => h.id === editingFavorite.id
-                    ? { ...h, note: note || undefined, referenceImage } : h),
+                    ? { ...h, note: note || undefined, referenceImage, favoriteEditedAt: Date.now() } : h),
                 }));
                 setModal(null);
                 setNotice("已更新收藏备注与参考图");

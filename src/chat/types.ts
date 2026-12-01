@@ -1,4 +1,5 @@
 export type Role = "user" | "assistant";
+export type SendMode = "standard" | "scaled" | "followup";
 export interface Source {
   title: string;
   url: string;
@@ -28,6 +29,10 @@ export interface ReplyStats {
   provider: string;
   elapsedMs: number;
   firstTextMs?: number;
+  firstSummaryMs?: number;
+  contextNote?: string;
+  fastRequested?: boolean;
+  reportedTier?: string;
   usage?: TokenUsage;
 }
 export interface ChatNode {
@@ -38,6 +43,7 @@ export interface ChatNode {
   text: string;
   created: number;
   model?: string;
+  reasoningSummary?: string;
   sources?: Source[];
   attachments?: ChatAttachment[];
   interrupted?: boolean;
@@ -52,6 +58,7 @@ export interface Session {
   id: string;
   name: string;
   system: string;
+  sendMode?: SendMode;
   nodes: Record<string, ChatNode>;
   branches: Branch[];
   activeBranchId: string;
@@ -70,6 +77,15 @@ export interface ChatModel {
   id: string;
   vision: boolean;
   reasoningEffort?: ReasoningEffort;
+  requestReasoningSummary?: boolean;
+  requestFast?: boolean;
+  continueResponses?: boolean;
+}
+export interface ContextCompression {
+  enabled: boolean;
+  thresholdTokens: number;
+  thresholdMiB: number;
+  keepRecent: number;
 }
 export interface Provider {
   id: string;
@@ -84,6 +100,7 @@ export interface Provider {
   topP: string;
   maxTokens: string;
   context: number;
+  contextCompression?: ContextCompression;
   stream: boolean;
   streamUsage?: boolean;
   reasoningEffort?: ReasoningEffort;

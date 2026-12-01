@@ -8,10 +8,11 @@ import type {
   TokenUsage,
 } from "./types";
 import { uid } from "./types";
-import { headerMap, httpUrl, request } from "./transport";
+import { headerMap, httpUrl, PreviousResponseLost, request } from "./transport";
 import type { WireRequest } from "./transport";
-import { activeModel } from "./model-library";
+import { activeModel, usesFastTier } from "./model-library";
 import { usageReader } from "./usage";
+import { responseSummaryReader } from "./response-summary";
 import { dataUrl, visionHint } from "./attachments";
 
 export const protocols: Record<Protocol, [string, string, string]> = {
@@ -102,6 +103,14 @@ export interface Turn {
   content: string;
   attachments?: AttachmentData[];
 }
+export interface ResponseLink {
+  cacheKey: string;
+  previousId?: string;
+}
+export interface GenerationResult {
+  responseId?: string;
+  reportedTier?: string;
+}
 
 export function contextWindow<T extends { role: Role }>(
   p: Provider,
@@ -169,6 +178,7 @@ export function buildChatRequest(
   p: Provider,
   system: string,
   history: Turn[],
+  link?: ResponseLink,
 ): WireRequest {
   const base = root(p),
     model = p.model.trim(),
@@ -247,15 +257,20 @@ export function buildChatRequest(
     };
   } else if (p.protocol === "openai-responses") {
     suffix = "/responses";
+    const summary = activeModel(p)?.requestReasoningSummary ? "auto" : undefined;
     body = {
       model,
       instructions: system || undefined,
       input: msgs.map((m) => ({ role: m.role, content: m.content })),
+      ...(usesFastTier(p) ? { service_tier: "priority" } : {}),
+      ...(link ? { prompt_cache_key: link.cacheKey } : {}),
+      ...(link?.previousId ? { previous_response_id: link.previousId } : {}),
       stream: p.stream,
       temperature,
       top_p: topP,
       max_output_tokens: max,
-      reasoning: effort ? { effort } : undefined,
+      reasoning:
+        effort || summary ? { effort: effort || undefined, summary } : undefined,
     };
   } else {
     suffix = "/chat/completions";
@@ -381,6 +396,7 @@ function extractResponsesText(output: unknown): string {
   const parts: string[] = [];
   for (const item of output) {
     if (!item || typeof item !== "object") continue;
+    if ("type" in item && item.type === "reasoning") continue;
     const content = (item as { content?: unknown }).content;
     if (!Array.isArray(content)) continue;
     for (const part of content) {
@@ -436,13 +452,33 @@ export async function generate(
   msgs: Turn[],
   onText: (part: string) => void,
   signal?: AbortSignal,
-  observe?: { onUsage: (usage: TokenUsage) => void; onStream: () => void },
-) {
-  const res = await request(buildChatRequest(p, system, msgs), signal);
+  observe?: {
+    onUsage: (usage: TokenUsage) => void;
+    onStream: () => void;
+    onSummary?: (text: string) => void;
+  },
+  link?: ResponseLink,
+): Promise<GenerationResult> {
+  const res = await request(buildChatRequest(p, system, msgs, link), signal);
+  const result: GenerationResult = {};
+  const completed = (value: unknown) => {
+    if (!value || typeof value !== "object") return;
+    if ("id" in value && typeof value.id === "string" && value.id)
+      result.responseId = value.id;
+    if ("service_tier" in value && typeof value.service_tier === "string")
+      result.reportedTier = value.service_tier;
+  };
   const readUsage = usageReader(p.protocol);
+  const readSummary =
+    p.protocol === "openai-responses" &&
+    activeModel(p)?.requestReasoningSummary &&
+    observe?.onSummary
+      ? responseSummaryReader(observe.onSummary)
+      : undefined;
   const report = (packet: unknown) => {
     const usage = readUsage(packet);
     if (usage) observe?.onUsage(usage);
+    readSummary?.(packet);
   };
   let got = false;
   const add = (t: string) => {
@@ -464,6 +500,9 @@ export async function generate(
       } catch {
         throw new Error("无效的 SSE 数据，检查供应商的流式格式");
       }
+      if (link?.previousId && (json.type === "error" || json.type === "response.failed") &&
+          (json.error?.code ?? json.response?.error?.code ?? json.code) === "previous_response_not_found")
+        throw new PreviousResponseLost();
       report(json);
       if (
         p.protocol === "openai-responses" &&
@@ -477,6 +516,7 @@ export async function generate(
         p.protocol === "openai-responses" &&
         json.type === "response.completed"
       ) {
+        completed(json.response);
         if (!got) add(extract(json.response ?? json, p.protocol, false));
         return true;
       }
@@ -494,6 +534,8 @@ export async function generate(
     add(extract(json, p.protocol, false));
     if (p.protocol === "openai-responses" && json.status === "incomplete")
       throw new Error("模型提前结束了本次回复");
+    if (p.protocol === "openai-responses" && json.status === "completed") completed(json);
   }
   if (!got) throw new Error("模型未返回文本内容");
+  return result;
 }

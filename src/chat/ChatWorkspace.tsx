@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import {
   Archive,
   ArrowUp,
@@ -13,6 +13,7 @@ import {
   GitBranch,
   Globe,
   List,
+  Layers,
   MessageSquare,
   MessagesSquare,
   MoreHorizontal,
@@ -24,6 +25,7 @@ import {
   SlidersHorizontal,
   Square,
   Trash2,
+  Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { copyTextToClipboard } from "../browser-io";
@@ -31,10 +33,11 @@ import { ChatSettingsModal } from "./ChatSettingsModal";
 import type { SettingsTab } from "./ChatSettingsModal";
 import { ChatDialog } from "./ChatDialog";
 import { generate, reasoningEfforts, renderSystem } from "./providers";
+import type { GenerationResult, ResponseLink } from "./providers";
 import { searchWithProviders } from "./search";
 import { AttachmentList } from "./AttachmentList";
 import { AssistantReply } from "./AssistantReply";
-import { LiveReplyStatus, ReplyReceipt } from "./ReplyStats";
+import { LiveReplyStatus, ReasoningSummary, ReplyReceipt } from "./ReplyStats";
 import { ModelPicker } from "./ModelPicker";
 import {
   MAX_FILES,
@@ -50,9 +53,17 @@ import {
   activeModel,
   addModels,
   configureModel,
+  usesResponseContinuation,
   selectModel,
+  usesFastTier,
 } from "./model-library";
-import { chatContext } from "./chat-context";
+import { readContextTurns } from "./chat-context";
+import { withScreenImages } from "./image-transfer";
+import { SendModeSelect, sendModeHint } from "./SendModeSelect";
+import { compressionNote, planContext } from "./context-policy";
+import { formatBytes, PreviousResponseLost, RequestSizeError } from "./transport";
+import { matchingResponse, responseCacheKey } from "./response-continuation";
+import type { ResponseCheckpoint } from "./response-continuation";
 import { CHAT_KEY, loadChat } from "./storage";
 import {
   append,
@@ -127,12 +138,15 @@ function IconBtn({
     </button>
   );
 }
+export interface SyncChatHandle { state(): ChatState; adopt(next: ChatState): void }
 export function ChatWorkspace({
   output,
   visible,
+  syncRef,
 }: {
   output: RollerOutput;
   visible: boolean;
+  syncRef?: Ref<SyncChatHandle>;
 }) {
   const [loaded] = useState(loadChat);
   const [s, setState] = useState(loaded.state),
@@ -152,12 +166,17 @@ export function ChatWorkspace({
   const [phase, setPhase] = useState(""),
     [modelStarted, setModelStarted] = useState<number | null>(null),
     [live, setLive] = useState(""),
+    [liveSummary, setLiveSummary] = useState<{
+      text: string;
+      firstMs?: number;
+    } | null>(null),
     [err, setErr] = useState(""),
-    [searchFailed, setSearchFailed] = useState(false);
+    [recovery, setRecovery] = useState<"search" | "size-history" | "size-current" | null>(null);
   const [composeHeight, setComposeHeight] = useState<number | null>(
     loadComposeHeight,
   );
   const ctrl = useRef<AbortController | null>(null),
+    checkpoint = useRef<ResponseCheckpoint | undefined>(undefined),
     upload = useRef<HTMLInputElement>(null),
     pendingReads = useRef(new Map<string, symbol>()),
     saving = useRef(false),
@@ -170,6 +189,12 @@ export function ChatWorkspace({
   const active = s.sessions.find((x) => x.id === s.sessionId)!,
     branch = active.branches.find((b) => b.id === active.activeBranchId)!;
   const provider = s.providers.find((p) => p.id === s.providerId);
+  const canContinue = !!provider && usesResponseContinuation(provider);
+  const sendMode = active.sendMode ?? "standard";
+  useEffect(() => {
+    checkpoint.current = undefined;
+  }, [canContinue, provider?.id, provider?.baseUrl, provider?.model, provider?.protocol,
+    provider?.apiKey, provider?.headers, active.id, branch.id]);
   const nodes = pathTo(active),
     draftKey = active.id + ":" + branch.id,
     entry = drafts[draftKey] ?? emptyDraft,
@@ -233,6 +258,14 @@ export function ChatWorkspace({
     current.current = next;
     setState(next);
   };
+  useImperativeHandle(syncRef, () => ({
+    state() {
+      if (ctrl.current || saving.current || pendingReads.current.size) throw new Error("请先等当前聊天或附件读取完成，再同步");
+      if (!savable || storageError) throw new Error("聊天存档未能保存，请先在聊天备份中处理");
+      return current.current;
+    },
+    adopt(next) { checkpoint.current = undefined; setUndo(null); update(() => next); },
+  }));
   const put = (next: Session) =>
     update((s) => ({
       ...s,
@@ -270,7 +303,7 @@ export function ChatWorkspace({
   useEffect(() => {
     if (visible && stick.current && log.current)
       log.current.scrollTop = log.current.scrollHeight;
-  }, [live, active.activeLeafId, active.id, phase, visible]);
+  }, [live, liveSummary, active.activeLeafId, active.id, phase, visible]);
   useEffect(() => {
     try {
       if (composeHeight === null) localStorage.removeItem(COMPOSE_HEIGHT_KEY);
@@ -310,7 +343,7 @@ export function ChatWorkspace({
   }
   const clear = () => {
     setErr("");
-    setSearchFailed(false);
+    setRecovery(null);
     setUndo(null);
     setNotice("");
     stick.current = true;
@@ -348,8 +381,8 @@ export function ChatWorkspace({
   }
   async function answer(
     base: Session,
-    useSearch: boolean,
-    fetchAgain: boolean,
+    { search = false, refresh = false, onlyCurrent = false }:
+      { search?: boolean; refresh?: boolean; onlyCurrent?: boolean } = {},
   ) {
     if (ctrl.current) return;
     const user = base.activeLeafId && base.nodes[base.activeLeafId];
@@ -362,41 +395,51 @@ export function ChatWorkspace({
     const c = new AbortController();
     ctrl.current = c;
     setErr("");
-    setSearchFailed(false);
+    setRecovery(null);
     setLive("");
+    setLiveSummary(null);
     stick.current = true;
     let work = base,
       partial = "",
+      summary = "",
       stage = "model";
     let started: number | null = null,
       firstTextMs: number | undefined,
+      firstSummaryMs: number | undefined,
       usage: TokenUsage | undefined;
-    let streaming = false;
+    let streaming = false, usedHistory = false;
+    let contextNote: string | undefined;
+    let result: GenerationResult | undefined;
     const saveReply = (interrupted: boolean) => {
-      if (!partial || started === null) return;
+      if ((!partial && !summary) || started === null) return;
       const model = provider.reasoningEffort
         ? provider.model + " · " + provider.reasoningEffort
         : provider.model;
-      put(
-        append(work, "assistant", partial, {
-          model,
-          ...(interrupted ? { interrupted: true } : {}),
-          stats: {
-            provider: provider.name,
-            elapsedMs: Math.round(performance.now() - started),
-            firstTextMs,
-            usage,
-          },
-        }),
-      );
+      const next = append(work, "assistant", partial, {
+        model,
+        ...(summary ? { reasoningSummary: summary } : {}),
+        ...(interrupted ? { interrupted: true } : {}),
+        stats: {
+          provider: provider.name,
+          elapsedMs: Math.round(performance.now() - started),
+          firstTextMs,
+          firstSummaryMs,
+          contextNote,
+          fastRequested: usesFastTier(provider) || undefined,
+          reportedTier: result?.reportedTier,
+          usage,
+        },
+      });
+      put(next);
+      return next.activeLeafId;
     };
     try {
       if (needsVision(user.attachments ?? []) && !supportsVision)
         throw new Error(visionHint);
       if (
-        useSearch &&
+        search &&
         (s.customQuery || user.text.trim()) &&
-        (fetchAgain || user.sources === undefined)
+        (refresh || user.sources === undefined)
       ) {
         stage = "search";
         setPhase("正在检索");
@@ -417,16 +460,32 @@ export function ChatWorkspace({
       }
       stage = "model";
       setPhase("正在准备请求");
-      const history = await chatContext(provider, pathTo(work));
-      if (c.signal.aborted) throw new DOMException("已停止", "AbortError");
-      started = performance.now();
-      setModelStarted(started);
-      setPhase(provider.stream ? "正在思考" : "等待回复");
-      await generate(
-        provider,
-        renderSystem(work.system, output),
-        history,
-        (part) => {
+      const system = renderSystem(work.system, output);
+      const mode = work.sendMode ?? "standard";
+      const plan = planContext(provider, onlyCurrent ? [work.nodes[user.id]] : pathTo(work), system, mode);
+      const scope = { provider, sessionId: work.id, branchId: work.activeBranchId, system, sendMode: mode, turns: plan.turns };
+      const saved = checkpoint.current;
+      const previous = canContinue && !onlyCurrent
+        ? matchingResponse(saved, scope, user.parentId)
+        : undefined;
+      const cacheKey = canContinue ? responseCacheKey(scope, saved) : undefined;
+      usedHistory = plan.turns.length > 1;
+      const historyNote = onlyCurrent ? "仅使用本轮消息和附件" :
+        [mode === "followup" && "轻量追问", compressionNote(plan)].filter(Boolean).join(" · ");
+      const send = async (link?: ResponseLink) => {
+        const turns = await readContextTurns(provider, link?.previousId ? plan.turns.slice(-1) : plan.turns);
+        const scaled = mode === "scaled" ? await withScreenImages(turns, c.signal) : undefined;
+        const imageNote = scaled?.count
+          ? scaled.count + " 张适屏图 " + formatBytes(scaled.originalBytes) + " → " + formatBytes(scaled.sentBytes)
+          : "";
+        contextNote = [historyNote, imageNote].filter(Boolean).join(" · ") || undefined;
+        if (c.signal.aborted) throw new DOMException("已停止", "AbortError");
+        if (started === null) {
+          started = performance.now();
+          setModelStarted(started);
+        }
+        setPhase(provider.stream ? "正在思考" : "等待回复");
+        return generate(provider, system, scaled?.turns ?? turns, (part) => {
           if (!c.signal.aborted) {
             if (!partial && streaming && started !== null) {
               firstTextMs = Math.round(performance.now() - started);
@@ -444,27 +503,68 @@ export function ChatWorkspace({
           onStream: () => {
             streaming = true;
           },
-        },
-      );
+          onSummary: (text) => {
+            if (c.signal.aborted) return;
+            if (streaming && firstSummaryMs === undefined && started !== null)
+              firstSummaryMs = Math.round(performance.now() - started);
+            summary = text;
+            setLiveSummary({ text, firstMs: firstSummaryMs });
+          },
+        }, link);
+      };
+      let continued = false;
+      try {
+        result = await send(cacheKey ? { cacheKey, previousId: previous?.responseId } : undefined);
+        continued = !!previous;
+      } catch (error) {
+        if (!previous || !(error instanceof PreviousResponseLost) || c.signal.aborted || partial || summary)
+          throw error;
+        checkpoint.current = undefined;
+        setPhase("正在重新载入历史");
+        streaming = false;
+        usage = undefined;
+        result = await send({ cacheKey: previous.cacheKey });
+      }
       if (c.signal.aborted) throw new DOMException("已停止", "AbortError");
-      saveReply(false);
+      if (continued)
+        contextNote = [contextNote, "已续接上轮，本次仅传新增消息"].filter(Boolean).join(" · ");
+      const assistantId = saveReply(false);
+      if (cacheKey && assistantId) {
+        checkpoint.current = {
+          ...scope,
+          turns: [...plan.turns, { role: "assistant", content: partial, files: [] }],
+          cacheKey, responseId: result.responseId, assistantId,
+        };
+      }
     } catch (e) {
       saveReply(true);
       if (c.signal.aborted)
-        setNotice(partial ? "已停止，已保留收到的内容" : "已停止");
+        setNotice(partial || summary ? "已停止，已保留收到的内容" : "已停止");
       else {
         setErr(
           (stage === "search" ? "检索失败 · " : "生成失败 · ") +
             (e as Error).message,
         );
-        setSearchFailed(stage === "search");
+        if (stage === "search") setRecovery("search");
+        else if (e instanceof RequestSizeError)
+          setRecovery(usedHistory ? "size-history" : "size-current");
       }
     } finally {
       ctrl.current = null;
       setModelStarted(null);
       setPhase("");
       setLive("");
+      setLiveSummary(null);
     }
+  }
+  function regenerate(node: ChatNode) {
+    const next = fork(
+      active,
+      node.parentId,
+      "重新生成 · " + (active.branches.length + 1),
+    );
+    change(next);
+    void answer(next);
   }
   async function submit() {
     if (
@@ -507,7 +607,7 @@ export function ChatWorkspace({
       };
     put(next);
     updateDraft(() => emptyDraft);
-    void answer(next, s.searchOn, true);
+    void answer(next, { search: s.searchOn, refresh: true });
   }
   function resend(mode: "fork" | "rollback") {
     if (!edit || !canResend) return;
@@ -520,7 +620,10 @@ export function ChatWorkspace({
     );
     change(next, mode === "rollback");
     setEdit(null);
-    void answer(next, s.searchOn, true);
+    void answer(next, {
+      search: s.searchOn, refresh: true,
+      onlyCurrent: recovery === "size-current" && edit.id === active.activeLeafId,
+    });
   }
   const renameSession = () =>
     ask({
@@ -750,6 +853,12 @@ export function ChatWorkspace({
         {n.attachments?.length ? (
           <AttachmentList files={n.attachments} />
         ) : null}
+        {n.reasoningSummary && (
+          <ReasoningSummary
+            text={n.reasoningSummary}
+            firstMs={n.stats?.firstSummaryMs}
+          />
+        )}
         {n.text &&
           (n.role === "assistant" ? (
             <AssistantReply text={n.text} />
@@ -816,15 +925,7 @@ export function ChatWorkspace({
             ) : (
               <button
                 disabled={busy || !n.parentId}
-                onClick={() => {
-                  const next = fork(
-                    active,
-                    n.parentId,
-                    "重新生成 · " + (active.branches.length + 1),
-                  );
-                  change(next);
-                  void answer(next, false, false);
-                }}
+                onClick={() => regenerate(n)}
               >
                 重新生成
               </button>
@@ -834,6 +935,7 @@ export function ChatWorkspace({
                 setNotice(
                   (await copyTextToClipboard(
                     n.text ||
+                      n.reasoningSummary ||
                       (n.attachments ?? []).map((f) => f.name).join("\n"),
                   ))
                     ? "已复制消息"
@@ -841,7 +943,7 @@ export function ChatWorkspace({
                 )
               }
             >
-              {n.text ? "复制消息" : "复制文件名"}
+              {n.text ? "复制消息" : n.reasoningSummary ? "复制摘要" : "复制文件名"}
             </button>
             <button
               disabled={busy}
@@ -862,6 +964,9 @@ export function ChatWorkspace({
     );
   }
   const last = nodes.at(-1);
+  const summaryOnly =
+    last?.role === "assistant" && last.interrupted && !last.text && !!last.reasoningSummary;
+  const awaitingReply = last?.role === "user" || summaryOnly;
   return (
     <main className="chat-shell" hidden={!visible} aria-label="AI 聊天工作台">
       <aside className="chat-rail">{rail()}</aside>
@@ -959,6 +1064,13 @@ export function ChatWorkspace({
                     <span className="chat-role">助手</span>
                     <LiveReplyStatus phase={phase} started={modelStarted} />
                   </div>
+                  {liveSummary && (
+                    <ReasoningSummary
+                      text={liveSummary.text}
+                      firstMs={liveSummary.firstMs}
+                      live
+                    />
+                  )}
                   {live && <AssistantReply text={live} />}
                 </article>
               )}
@@ -1033,10 +1145,10 @@ export function ChatWorkspace({
                 </button>
               </div>
             )}
-            {(err || undo || notice || (!busy && last?.role === "user")) && (
+            {(err || undo || notice || (!busy && awaitingReply)) && (
               <div className="chat-events">
                 <span role="status" className={err ? "chat-error" : ""}>
-                  {err || notice || (undo ? "已更新当前分支" : "等待助手回应")}
+                  {err || notice || (undo ? "已更新当前分支" : summaryOnly ? "尚未收到正文" : "等待助手回应")}
                 </span>
                 {undo && !busy && (
                   <button
@@ -1050,23 +1162,39 @@ export function ChatWorkspace({
                   </button>
                 )}
                 {!busy &&
-                  last?.role === "user" &&
-                  (searchFailed ? (
+                  awaitingReply &&
+                  (recovery === "search" ? (
                     <button
                       onClick={() => {
                         update((s) => ({ ...s, searchOn: false }));
-                        void answer(active, false, false);
+                        void answer(active);
                       }}
                     >
                       关闭检索并重试
                     </button>
                   ) : (
                     <button
-                      onClick={() => void answer(active, s.searchOn, false)}
+                      onClick={() => {
+                        if (summaryOnly) regenerate(last);
+                        else void answer(active, { search: s.searchOn, onlyCurrent: recovery === "size-current" });
+                      }}
                     >
-                      {err ? "重试" : "生成回复"}
+                      {err || summaryOnly ? "重试" : "生成回复"}
                     </button>
                   ))}
+                {!busy && last?.role === "user" && recovery === "size-history" && (
+                  <button
+                    title="本次保留系统提示词、本条消息、附件和已有检索结果"
+                    onClick={() => void answer(active, { onlyCurrent: true })}
+                  >
+                    仅发本轮重试
+                  </button>
+                )}
+                {!busy && last?.role === "user" && recovery === "size-current" && (
+                  <button onClick={() => { setEdit(last); setEditText(last.text); }}>
+                    编辑本条
+                  </button>
+                )}
               </div>
             )}
             <div className="chat-compose-tools">
@@ -1094,8 +1222,17 @@ export function ChatWorkspace({
                 <Clipboard size={14} />
                 画师＋预设
               </button>
+              <div className="chat-context-control">
+                <button type="button" className="chat-chip" aria-label="上下文设置" title="上下文与压缩"
+                  disabled={busy} onClick={() => openSettings("context")}><Layers size={15} /><span>上下文</span></button>
+                <SendModeSelect value={sendMode} disabled={busy} onChange={(mode) => {
+                  put({ ...active, sendMode: mode });
+                  setNotice(sendModeHint(mode));
+                }} />
+              </div>
               <button
                 className="chat-chip search-chip"
+                aria-label="联网检索"
                 aria-pressed={s.searchOn}
                 disabled={busy}
                 onClick={() => {
@@ -1112,7 +1249,7 @@ export function ChatWorkspace({
                 }}
               >
                 <Globe size={14} />
-                联网检索
+                <span className="chat-search-long">联网检索</span><span className="chat-search-short">检索</span>
               </button>
               {s.searchOn && (
                 <IconBtn
@@ -1228,6 +1365,7 @@ export function ChatWorkspace({
                 }
                 onSelect={(providerId, model) => {
                   setErr("");
+                  setRecovery(null);
                   update((s) => ({
                     ...s,
                     providerId,
@@ -1262,6 +1400,27 @@ export function ChatWorkspace({
                   </option>
                 ))}
               </select>
+              {provider?.protocol === "openai-responses" && (
+                <button
+                  type="button" className="chat-fast-button"
+                  aria-label="请求 Fast 优先处理" aria-pressed={usesFastTier(provider)}
+                  title="请求 Fast 优先处理，可能增加额度消耗"
+                  disabled={busy || !provider.model}
+                  onClick={() => {
+                    const requestFast = !usesFastTier(provider);
+                    update((state) => ({
+                      ...state,
+                      providers: state.providers.map((item) =>
+                        item.id === provider.id ? configureModel(item, { requestFast }) : item,
+                      ),
+                    }));
+                    setNotice(requestFast ? "已请求 Fast，实际档位以服务返回为准" : "已恢复服务默认速度");
+                  }}
+                >
+                  <Zap size={15} aria-hidden />
+                  <span>Fast</span>
+                </button>
+              )}
             </div>
             {phase === "正在保存附件" ? (
               <button className="chat-send" disabled>
@@ -1297,6 +1456,10 @@ export function ChatWorkspace({
         <ChatSettingsModal
           s={s}
           tab={settings}
+          contextHistory={draft.trim() || draftFiles.length
+            ? [...nodes, { role: "user", text: draft, attachments: draftFiles }]
+            : nodes}
+          contextSystem={renderSystem(active.system, output)}
           raw={loaded.raw}
           update={(f) => {
             clear();
@@ -1304,6 +1467,7 @@ export function ChatWorkspace({
           }}
           onRestore={(next) => {
             clear();
+            checkpoint.current = undefined;
             pendingReads.current.clear();
             setDrafts({});
             update(() => next);

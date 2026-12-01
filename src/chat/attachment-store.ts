@@ -1,4 +1,5 @@
 import type { AttachmentData, ChatAttachment } from "./types";
+import { isAttachmentData } from "./attachments";
 
 // Only file bodies live here. Ordinary messages still use the original synchronous chat store.
 let connection: Promise<IDBDatabase> | undefined;
@@ -67,4 +68,34 @@ export async function deleteAttachments(ids: string[]) {
     await write((s) => {
       for (const id of ids) s.delete(id);
     });
+}
+
+export async function missingAttachments(files: ChatAttachment[]) {
+  if (!files.length) return [];
+  const store = (await database()).transaction("files").objectStore("files");
+  const ids = await Promise.all(files.map(file => new Promise<string | null>((ok, fail) => {
+    const req = store.get(file.id);
+    req.onerror = () => fail(new Error("无法检查本机附件"));
+    req.onsuccess = () => {
+      if (req.result === undefined) ok(file.id);
+      else if (isAttachmentData(file, req.result)) ok(null);
+      else fail(new Error("本机已有同编号的不同附件：" + file.name));
+    };
+  })));
+  return ids.filter((id): id is string => id !== null);
+}
+
+// add(), rather than put(), keeps an interrupted/concurrent import from overwriting an existing body.
+export async function addSyncAttachments(items: AttachmentData[]) {
+  const added: string[] = [];
+  if (items.length) await write(store => {
+    for (const item of items) {
+      const req = store.get(item.file.id);
+      req.onsuccess = () => {
+        if (req.result === undefined) { store.add(item.data, item.file.id); added.push(item.file.id); }
+        else if (req.result !== item.data) store.transaction.abort();
+      };
+    }
+  });
+  return added;
 }

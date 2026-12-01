@@ -8,7 +8,7 @@ import {
   readSSE,
   renderSystem,
 } from "../src/chat/providers";
-import { request } from "../src/chat/transport";
+import { request, RequestSizeError } from "../src/chat/transport";
 import type { Protocol } from "../src/chat/types";
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: vi.fn() },
@@ -292,5 +292,24 @@ describe("协议与上下文", () => {
     await request(spec);
     expect(CapacitorHttp.request).toHaveBeenCalledOnce();
     expect(f).toHaveBeenCalledTimes(2);
+  });
+  it("区分本机与直连接口的 HTTP 413，只显示大小，不回显上游正文", async () => {
+    const spec = buildChatRequest(testP("openai-responses"), "", turns);
+    vi.stubGlobal("location", new URL("http://127.0.0.1:4173"));
+    const upstreamText = "private diagnostic";
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json(
+        { source: "local-proxy", limitBytes: 64 * 2**20, requestBytes: 65 * 2**20 },
+        { status: 413 },
+      ))
+      .mockResolvedValueOnce(new Response(upstreamText, { status: 413 }));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(request(spec)).rejects.toThrow("本机转发上限 64 MiB（本次 65 MiB）");
+    vi.stubGlobal("__NAI5_BROWSER_ONLY__", true);
+    const failure = await request(spec).catch((error) => error);
+    expect(failure).toBeInstanceOf(RequestSizeError);
+    expect(failure.message).toContain("接口服务拒绝了过大的请求");
+    expect(failure.message).not.toContain(upstreamText);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });

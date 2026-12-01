@@ -455,6 +455,7 @@ export function validateBackup(v: unknown, builtin: Artist[]): AppState {
     if (referenceImage !== undefined && !isReferenceImage(referenceImage))
       throw new Error("收藏参考图格式或大小不正确");
     return {
+      ...(typeof h.favoriteEditedAt === "number" && Number.isSafeInteger(h.favoriteEditedAt) && h.favoriteEditedAt >= 0 ? { favoriteEditedAt: h.favoriteEditedAt } : {}),
       ...(note !== undefined ? { note } : {}),
       ...(referenceImage !== undefined ? { referenceImage } : {}),
       id: string(h.id, "历史 ID"),

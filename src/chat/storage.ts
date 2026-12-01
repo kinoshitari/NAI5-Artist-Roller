@@ -1,4 +1,5 @@
 import { uid } from "./types";
+import { validCompression } from "./context-policy";
 import type {
   AttachmentData,
   ChatModel,
@@ -168,6 +169,7 @@ function group(items: any, selected?: unknown) {
 function sessionValid(s: Session) {
   check(
     typeof s.system === "string" &&
+      (s.sendMode === undefined || ["standard", "scaled", "followup"].includes(s.sendMode)) &&
       obj(s.nodes) &&
       Array.isArray(s.branches) &&
       s.branches.length > 0,
@@ -187,6 +189,8 @@ function sessionValid(s: Session) {
         new Set(n.childrenIds).size === n.childrenIds.length &&
         n.childrenIds.every((c) => exists(c) && s.nodes[c].parentId === key) &&
         (n.model === undefined || typeof n.model === "string") &&
+        (n.reasoningSummary === undefined ||
+          (n.role === "assistant" && typeof n.reasoningSummary === "string")) &&
         (n.interrupted === undefined || typeof n.interrupted === "boolean") &&
         (n.stats === undefined ||
           (n.role === "assistant" && validReplyStats(n.stats))),
@@ -237,6 +241,10 @@ function parseBackup(raw: string) {
     throw new Error("不是有效的 JSON 备份");
   }
 }
+export function validateSessions(items: unknown): asserts items is Session[] {
+  group(items);
+  (items as Session[]).forEach(sessionValid);
+}
 const validEffort = (v: unknown) =>
   v === undefined ||
   ["", "low", "medium", "high", "xhigh", "max", "ultra"].some((x) => v === x);
@@ -279,7 +287,11 @@ function validateChat(s: any): ChatState {
                 !!m.id.trim() &&
                 m.id === m.id.trim() &&
                 typeof m.vision === "boolean" &&
-                validEffort(m.reasoningEffort),
+                validEffort(m.reasoningEffort) &&
+                (m.requestFast === undefined || typeof m.requestFast === "boolean") &&
+                (m.continueResponses === undefined || typeof m.continueResponses === "boolean") &&
+                (m.requestReasoningSummary === undefined ||
+                  typeof m.requestReasoningSummary === "boolean"),
             ) &&
             new Set(p.models.map((m: ChatModel) => m.id)).size ===
               p.models.length &&
@@ -287,6 +299,7 @@ function validateChat(s: any): ChatState {
               ? p.models.some((m: ChatModel) => m.id === p.model)
               : p.model === ""))) &&
         typeof p.stream === "boolean" &&
+        (p.contextCompression === undefined || validCompression(p.contextCompression)) &&
         (p.streamUsage === undefined || typeof p.streamUsage === "boolean") &&
         Number.isInteger(p.context) &&
         p.context >= 1,
