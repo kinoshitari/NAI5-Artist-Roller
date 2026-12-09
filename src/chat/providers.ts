@@ -9,6 +9,7 @@ import type {
 } from "./types";
 import { uid } from "./types";
 import { headerMap, httpUrl, PreviousResponseLost, request } from "./transport";
+import { NativeStreamError } from "./native-stream";
 import type { WireRequest } from "./transport";
 import { activeModel, usesFastTier } from "./model-library";
 import { usageReader } from "./usage";
@@ -527,7 +528,9 @@ export async function generate(
     let json;
     try {
       json = await res.json();
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw new DOMException("已停止", "AbortError");
+      if (error instanceof NativeStreamError) throw error;
       throw new Error("模型未返回 JSON；请检查协议和接口地址");
     }
     report(json);

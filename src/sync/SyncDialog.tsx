@@ -61,6 +61,11 @@ export function SyncDialog({port, initial, close}:{port:SyncPort; initial:string
         {stock && <div className="sync-counts"><span>收藏画师 <b>{stock.artists}</b></span><span>收藏结果 <b>{stock.results}</b></span><span>会话 <b>{stock.sessions}</b></span></div>}
         {phase && <div className="sync-status" role="status"><i/>{phase}</div>}
         {err && <p className="sync-error" role="alert">{err}</p>}
+        {!phase && <details className="sync-help" open={err ? true : undefined}>
+          <summary>连不上？改用同一 Wi-Fi 或离线备份</summary>
+          <p>两端先更新到同一版本，连接同一 Wi-Fi（避免访客网络），保持同步窗口在前台。配对仍需要联网。</p>
+          <p>配对不稳定时，可在画师调配台的「备份 / 导入」导出收藏，在「AI 聊天 → 聊天设置 → 备份」导出聊天（含附件，默认去除密钥），再到另一台设备导入。完整备份导入是恢复操作，不等同于双向合并；请先备份目标设备。</p>
+        </details>}
         {link && <div className="sync-invitation">
           {qr && <img className="sync-qr" src={qr} alt="设备同步二维码"/>}
           <p>用另一台设备扫码，或发送邀请链接。保留此窗口；邀请 10 分钟内有效，只用一次。</p>

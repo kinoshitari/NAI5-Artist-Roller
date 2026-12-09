@@ -1,0 +1,170 @@
+/* The original skin remains the default. These tokens only apply to the two modern themes. */
+html[data-theme="light"] {
+  color-scheme:light;
+  --text:#0d0d0d; --dim:#555559; --quiet:#656569;
+  --canvas:#fff; --side:#f7f7f8; --soft:#f4f4f4; --hover:#eaeaec; --selected:#e5e5e7;
+  --line:rgb(0 0 0 / 11%); --control-line:rgb(0 0 0 / 17%);
+  --action:#0d0d0d; --action-text:#fff; --action-hover:#333;
+  --shadow:0 12px 40px rgb(26 26 30 / 12%); --error-text:#a82320; --error-bg:#fff2f0;
+}
+html[data-theme="dark"] {
+  color-scheme:dark;
+  --text:#f2f2f2; --dim:#b9b9bd; --quiet:#a9a9ad;
+  --canvas:#212121; --side:#171717; --soft:#2f2f2f; --hover:#393939; --selected:#444;
+  --line:rgb(255 255 255 / 13%); --control-line:rgb(255 255 255 / 20%);
+  --action:#f5f5f5; --action-text:#111; --action-hover:#ddd;
+  --shadow:0 14px 42px rgb(0 0 0 / 35%); --error-text:#ffb3aa; --error-bg:#3b2524;
+}
+html[data-theme] {
+  font-family:system-ui,"Microsoft YaHei","PingFang SC",sans-serif;
+  line-height:1.48; font-variant-numeric:tabular-nums;
+  color:var(--text); background:var(--canvas);
+  --window:var(--canvas); --frame:var(--line); --box:var(--soft); --box-alt:var(--side);
+  --box-line:var(--line); --row-select:var(--selected); --row-line:var(--line);
+  --field:var(--canvas); --field-line:var(--control-line);
+  --btn:var(--soft); --btn-hi:var(--hover); --btn-lo:var(--line);
+  --cell:var(--soft); --cell-dark:var(--side); --cell-hi:var(--hover); --cell-hi-line:var(--control-line);
+  --p1:var(--text); --p2:var(--text); --p3:var(--dim);
+  accent-color:var(--action);
+}
+html[data-theme] :is(h1,h2,h3) { font-weight:650; letter-spacing:-.018em; }
+html[data-theme] :is(a,.modal-body p,.artist-item.excluded label span,.core-controls label,.seed-line,.status-line) { color:var(--dim); }
+html[data-theme] :is(button,.file-button,.image-download) {
+  color:var(--text); border-color:var(--line); border-radius:10px; background:var(--soft);
+  box-shadow:none; font-weight:550;
+  transition:background-color 140ms,color 140ms,border-color 140ms;
+}
+html[data-theme] :is(button,.file-button,.image-download):hover:not(:disabled),
+html[data-theme] button:active:not(:disabled) { background:var(--hover); color:var(--text); box-shadow:none; }
+html[data-theme] button:disabled { background:var(--side); color:var(--quiet); box-shadow:none; opacity:.65; }
+html[data-theme] button:is([aria-pressed="true"],.selected,.current) {
+  color:var(--text); background:var(--selected); border-color:var(--control-line); box-shadow:none;
+}
+html[data-theme] :is(.roll,.chat-send,.chat-new,.sync-panel .sync-primary,.image-primary) {
+  border-radius:9999px; background:var(--action); color:var(--action-text); border-color:transparent; box-shadow:none;
+}
+html[data-theme] :is(.roll,.chat-send,.chat-new,.sync-panel .sync-primary,.image-primary):hover:not(:disabled) {
+  background:var(--action-hover); color:var(--action-text);
+}
+html[data-theme] .roll span { color:inherit; opacity:.8; }
+html[data-theme] :is(.icon-button,.star,.lock-cell,.replace-cell,.modal-head .close,.text-button,.name-edit,.history-restore,.chat-msg-actions summary,.chat-attach-button) {
+  color:var(--dim); background:transparent; border-color:transparent; box-shadow:none;
+}
+html[data-theme] :is(.star.on,.lock-cell.locked,.name-cell .name-edit:hover,.weight:disabled) { color:var(--text); }
+html[data-theme] :is(button,a,summary,input,select,textarea):focus-visible { outline:2px solid var(--dim); outline-offset:2px; }
+html[data-theme] :is(input:not([type="checkbox"]):not([type="range"]),select,textarea) {
+  color:var(--text); background-color:var(--field); border-color:var(--control-line); box-shadow:none;
+  border-radius:10px;
+}
+html[data-theme] :is(input,textarea)::placeholder { color:var(--quiet); opacity:1; }
+html[data-theme] input[type="checkbox"] {
+  appearance:auto; background:none; width:16px; height:16px; min-height:16px; accent-color:var(--action);
+}
+html[data-theme] select {
+  appearance:auto; background-image:none; padding-inline:10px 4px;
+}
+html[data-theme] input[type="range"]::-webkit-slider-runnable-track { background:var(--control-line); }
+html[data-theme] input[type="range"]::-webkit-slider-thumb { background:var(--action); border-color:var(--action); }
+html[data-theme] input[type="range"]::-moz-range-track { background:var(--control-line); }
+html[data-theme] input[type="range"]::-moz-range-thumb { background:var(--action); border-color:var(--action); }
+html[data-theme] .workbench { background:var(--canvas); border:0; }
+html[data-theme] .topbar { min-height:48px; border-bottom:1px solid var(--line); gap:10px; }
+html[data-theme] .topbar h1 { letter-spacing:-.035em; }
+html[data-theme] :is(.theme-picker select,.topbar .chat-mode,.chat-chip,.chat-quick,.image-download) { border-radius:9999px; }
+html[data-theme] .topbar nav { gap:5px; }
+html[data-theme] :is(.panel,.chat-main,.chat-rail) { border:1px solid var(--line); border-radius:18px; }
+html[data-theme] :is(.panel-heading,.result-panel .panel-heading,.chat-header,.modal-head) { background:var(--canvas); border-color:var(--line); }
+html[data-theme] .panel-heading h2 { font-size:17px; }
+html[data-theme] :is(.chat-rail,.artist-item:nth-child(even),.result-header,.chat-file,.generation-empty,.chat-code,.chat-context-preview,.chat-search-queue) {
+  background:var(--side); border-color:var(--line);
+}
+html[data-theme] :is(.artist-item:hover,.result-row:hover) { background:var(--hover); }
+html[data-theme] :is(.artist-item.checked,.artist-item.checked:hover) { background:var(--selected); }
+html[data-theme] :is(.result-row,.artist-item,.sync-counts,.chat-divider,.chat-code-bar,.result-view) { border-color:var(--line); }
+html[data-theme] :is(.col-splitter::after,.grip-dots) { border-color:var(--control-line); }
+html[data-theme] :is(.seed-line,.constraint-note,.pending-note,.rank,.role-cell:disabled,.result-totals,.artist-item .star:not(.on)) { color:var(--dim); }
+html[data-theme] :is(.studio-prompt,.prompt-resize-wrap,.result-table,.artist-list,.history,.chat-image-card,.generation-error,.generation-enlarge) {
+  border-radius:12px; border-color:var(--line);
+}
+html[data-theme] .prompt-resize-wrap textarea { padding:clamp(12px,2vw,24px); font-size:clamp(15px,1.25vw,18px); line-height:1.65; }
+html[data-theme] .prompt-stage { min-height:0; }
+html[data-theme] .result-view .segments,.theme-picker { min-width:0; }
+html[data-theme] :is(.result-view,.mobile-tabs) .segments { background:var(--side); border-radius:9999px; padding:3px; }
+html[data-theme] :is(.result-view,.mobile-tabs) .segments button { border-color:transparent; border-radius:9999px; }
+html[data-theme] .modal {
+  color:var(--text); background:var(--canvas); border:1px solid var(--line); border-radius:24px; box-shadow:var(--shadow);
+}
+html[data-theme] .modal::backdrop { background:rgb(0 0 0 / 45%); }
+html[data-theme] :is(.alert,.status-line.error,.chat-error,.sync-panel .sync-error,.generation-error,.invalid) {
+  color:var(--error-text); background:var(--error-bg); border-color:var(--error-text);
+}
+html[data-theme] :is(.chat-main,.chat-header,.chat-message,.chat-compose) { background:var(--canvas); }
+html[data-theme] .chat-message { border:0; padding-inline:8px; }
+html[data-theme] .chat-message.user {
+  background:var(--soft); border:0; border-radius:20px; width:fit-content; max-width:88%; justify-self:end; padding:12px 16px;
+}
+html[data-theme] .chat-message-text { line-height:1.65; color:var(--text); }
+html[data-theme] :is(.chat-compose,.chat-entry) { border-radius:22px; border-color:var(--control-line); }
+html[data-theme] .chat-entry { background:var(--canvas); box-shadow:0 4px 18px rgb(0 0 0 / 6%); }
+html[data-theme] .chat-entry textarea { border:0; }
+html[data-theme] .chat-entry textarea:focus-visible { outline-offset:0; }
+html[data-theme] :is(.chat-chip,.chat-quick,.chat-context-control select,.chat-fast-button,.chat-file,.chat-count,.chat-image-card,.chat-search-item,.chat-empty .chat-starter) {
+  background:var(--soft); border-color:var(--line); color:var(--text);
+}
+html[data-theme] :is(.chat-compose .chat-chip[aria-pressed=true],.chat-fast-button[aria-pressed=true],.chat-search-item.current,
+.chat-model-menu .chat-model-option[aria-pressed=true],.chat-rail-body .chat-session.current,.chat-rail-body .chat-branches button[aria-current]) {
+  color:var(--text); background:var(--selected); border-color:var(--control-line);
+}
+html[data-theme] :is(.chat-rail-body .chat-session:hover:not(:disabled),.chat-rail-body .chat-branches button:hover:not(:disabled),.chat-compose .chat-attach-button:hover:not(:disabled)) {
+  background:var(--hover); color:var(--text); border-color:var(--line);
+}
+html[data-theme] :is(.chat-model-menu,.chat-msg-actions > div,.chat-feedback,.chat-confirm,.chat-search-undo) {
+  background:var(--canvas); color:var(--text); border-color:var(--line); border-radius:14px; box-shadow:var(--shadow);
+}
+html[data-theme] :is(.chat-model-options h3,.chat-file-label small,.chat-field > span:first-child,.chat-settings-body small,
+.chat-session-list p,.chat-dialog small,.chat-session small,.chat-model,.chat-vision-tag,.chat-role,.chat-message.user .chat-role,
+.chat-count,.chat-turn,.chat-head-label > span,.chat-events,.chat-file-status,.chat-source-list,.chat-source-list p,
+.chat-code-number,.chat-receipt,.chat-receipt-model,.chat-usage-detail > div,.chat-mode-setting p,.chat-empty p,
+.chat-context-rules p,.chat-context-preview p,.chat-context-preview dt,.chat-context-preview dd span,.chat-context-preview .chat-section-line span,
+.chat-reasoning > summary,.chat-reasoning > summary small,.chat-reasoning .chat-markdown,.chat-live-time,.chat-active-vision,.chat-picker-feedback) {
+  color:var(--dim);
+}
+html[data-theme] :is(.chat-file-icon,.chat-emblem,.chat-code-bar,.chat-markdown th,.chat-markdown :not(pre) > code) {
+  color:var(--text); background:var(--soft); border-color:var(--line);
+}
+html[data-theme] :is(.chat-code pre code,.chat-markdown a,.chat-source-list a,.image-download,.sync-scope > svg,.sync-counts b,.sync-success,.sync-status) {
+  color:var(--text);
+}
+html[data-theme] :is(.chat-markdown th,.chat-markdown td,.chat-markdown blockquote,.chat-reasoning,.chat-context-preview,.chat-search-badge) {
+  border-color:var(--line);
+}
+html[data-theme] .chat-search-badge { color:var(--dim) !important; }
+html[data-theme] :is(.chat-code .code-tool,.chat-code .code-tool:hover,.chat-code .code-tool[aria-pressed=true]) { color:var(--dim); border-color:var(--line); background:var(--canvas); }
+html[data-theme] .chat-code { border-radius:14px; }
+html[data-theme] .chat-rail-body :is(.chat-session.current, .chat-branches button[aria-current]) { box-shadow:none; }
+html[data-theme] .chat-context-control .chat-chip { border-radius:9999px 0 0 9999px; }
+html[data-theme] .chat-context-control select { border-radius:0 9999px 9999px 0; }
+html[data-theme] :is(.sync-panel,.sync-scope strong) { color:var(--text); }
+html[data-theme] :is(.sync-panel p,.sync-counts) { color:var(--dim); }
+html[data-theme] .sync-status i { background:var(--text); border-radius:50%; }
+html[data-theme] .sync-panel .sync-cancel { background:var(--soft); border-color:var(--line); }
+html[data-theme] .sync-applink { color:var(--text); border-color:var(--control-line); border-radius:10px; }
+html[data-theme] ::-webkit-scrollbar-track { border:0; background:transparent; }
+html[data-theme] ::-webkit-scrollbar-thumb { border:2px solid var(--canvas); background:var(--control-line); border-radius:10px; }
+@media(max-width:960px) {
+  html[data-theme] .topbar { gap:2px 8px; }
+  html[data-theme] .topbar nav { gap:2px; }
+  html[data-theme] .chat-main { border:0; }
+  html[data-theme] .chat-compose { border-radius:20px 20px 0 0; }
+  html[data-theme] .chat-log { padding-inline:10px; }
+  html[data-theme] .workbench:not(.chat-open) { padding-bottom:calc(78px + env(safe-area-inset-bottom)); }
+}
+@media(max-width:440px) {
+  html[data-theme] .search-chip :is(.chat-search-long,.chat-search-short) { display:none; }
+  html[data-theme] .chat-compose-tools { gap:3px; }
+  html[data-theme] .chat-compose-tools > .chat-chip { padding-inline:3px; }
+  html[data-theme] .chat-context-control select { width:80px; padding-inline:5px 2px; }
+}
+@media(prefers-reduced-motion:reduce) {
+  html[data-theme] :is(button,.file-button,.image-download) { transition:none; }
+}

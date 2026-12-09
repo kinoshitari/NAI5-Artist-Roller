@@ -75,6 +75,12 @@ import { ChatWorkspace } from "./chat/ChatWorkspace";
 import type { SyncChatHandle } from "./chat/ChatWorkspace";
 import { loadChat } from "./chat/storage";
 import { SyncDialog } from "./sync/SyncDialog";
+import { ChatDialog } from "./chat/ChatDialog";
+import { ImageSettingsPanel } from "./imagegen/ImageSettings";
+import { ImagePreview } from "./imagegen/ImagePreview";
+import { composeRollPrompt } from "./imagegen/protocol";
+import { useImages } from "./imagegen/use-images";
+import { ThemePicker, useTheme } from "./theme";
 import { useIncomingInvite } from "./sync/open-invite";
 import { localPort } from "./sync/local";
 import { WebAppTools } from "./WebAppTools";
@@ -321,6 +327,11 @@ function TotalControls({
 }
 
 export default function App() {
+  const [theme, setTheme] = useTheme();
+  const [resultView, setResultView] = useState<"artists" | "image">("artists");
+  const [subject, setSubject] = useState("");
+  const [imageSettings, setImageSettings] = useState(false);
+  const imageJob = useImages("studio");
   const [chatOpen, setChatOpen] = useState(false), [chatMounted, setChatMounted] = useState(false);
   const [loaded] = useState(loadState),
     [state, setState] = useState(loaded.state),
@@ -471,15 +482,26 @@ export default function App() {
         next = fn(seed);
       setState((v) => withResult(v, next, seed));
       setActionError("");
-      return true;
+      return next;
     } catch (e) {
       setActionError((e as Error).message);
-      return false;
+      return undefined;
     }
   };
+  const rollRows = () => act((seed) => roll(s, effective, rows, seed));
   const doRoll = () => {
-    if (act((seed) => roll(s, effective, rows, seed)) && tab === "config")
-      setTab("prompt");
+    if (rollRows()) {
+      setResultView("artists");
+      if (tab === "config") setTab("prompt");
+    }
+  };
+  const generateRoll = (reroll: boolean) => {
+    if (imageJob.pending || outputError) return;
+    const next = reroll ? rollRows() : rows;
+    if (!next?.length) return;
+    setResultView("image");
+    setTab("result");
+    void imageJob.run(composeRollPrompt(subject, outputs(next, activePreset, s)));
   };
   const startColResize = (side: "left" | "right", startX: number) => {
     const initialLeft = leftWidth,
@@ -965,6 +987,7 @@ export default function App() {
     <div className={chatOpen ? "workbench chat-open" : "workbench"}>
       <header className="topbar">
         <h1>NAI5 画师串</h1>
+        <ThemePicker theme={theme} change={setTheme}/>
         <nav aria-label="工具">
           <button className="icon-button" aria-label="设备同步" title="扫码或链接同步收藏和聊天" onClick={()=>setSyncInvite("")}><QrCode size={21}/></button>
           <button className="chat-mode" aria-pressed={chatOpen} onClick={() => { setChatMounted(true); setChatOpen(!chatOpen); }}>
@@ -1009,6 +1032,7 @@ export default function App() {
           </>}
         </nav>
       </header>
+      {imageSettings && <ChatDialog title="生图设置" onClose={() => setImageSettings(false)}><div className="chat-settings-body"><ImageSettingsPanel/></div></ChatDialog>}
       {syncInvite !== null && <SyncDialog key={syncInvite} initial={syncInvite} port={syncPort} close={()=>setSyncInvite(null)}/>}
       {chatMounted && <ChatWorkspace syncRef={chatPort} visible={chatOpen} output={{ artists: out.artists, combined: out.combined, preset: out.quality }} />}
       {!chatOpen && <>
@@ -1716,6 +1740,11 @@ export default function App() {
               <span className="grip-dots" aria-hidden="true" />
             </div>
           </div>
+          <details className="studio-prompt">
+            <summary>主体提示词{subject.trim() ? " · 已填写" : ""}</summary>
+            <label>主体提示词<textarea aria-label="主体提示词" rows={2} maxLength={10000} value={subject} placeholder="例如：雨后街道上的白猫，低机位，柔和光线"
+              onChange={e => setSubject(e.target.value)}/></label>
+          </details>
           <div className="main-actions center-actions">
             <div className="seed-row">
               <span className="muted">
@@ -1747,6 +1776,11 @@ export default function App() {
               </button>
             </div>
           </div>
+          <div className="studio-image-actions">
+            <button className="image-primary studio-reroll-image" disabled={!!imageJob.pending || !feasible.plans.length || !!outputError} onClick={() => generateRoll(true)}>ROLL 并生成</button>
+            <button disabled={!!imageJob.pending || !out.artists || !!outputError} onClick={() => generateRoll(false)}>生成当前串</button>
+            <button onClick={() => setImageSettings(true)}>生图设置</button>
+          </div>
         </section>
         <div
           className="col-splitter"
@@ -1775,11 +1809,18 @@ export default function App() {
         >
           <div className="panel-heading">
             <h2>抽取结果</h2>
-            <span className="result-totals">
+            <span className="result-totals" hidden={resultView !== "artists"}>
               <b>{rows.length}</b> 位　总权重{" "}
               <b data-testid="weight-sum">{formatWeight(sumWeights(rows))}</b>
             </span>
           </div>
+          <div className="result-view">
+            <Segments label="抽取结果视图" value={resultView} options={[["artists","画师列表"],["image","生成预览"]]} onChange={setResultView}/>
+            {imageJob.pending && resultView === "artists" && <span role="status">正在生图</span>}
+          </div>
+          {resultView === "image" ? <div className="studio-image-result">
+            <ImagePreview job={imageJob} openSettings={() => setImageSettings(true)}/>
+          </div> : <>
           <div className="result-tools">
             <button onClick={() => openArtistEditor(null)}>添加画师</button>
             <button
@@ -1886,7 +1927,7 @@ export default function App() {
                   <WeightInput
                     row={r}
                     onApply={(v) =>
-                      act((seed) =>
+                      !!act((seed) =>
                         editWeight(s, effective, rows, r.artist.id, v, seed),
                       )
                     }
@@ -2038,6 +2079,7 @@ export default function App() {
                 ))}
             </div>
           </details>
+          </>}
         </section>
       </main>
       <div
@@ -2056,6 +2098,7 @@ export default function App() {
         >
           ROLL
         </button>
+        <button className="image-primary mobile-generate" disabled={!!imageJob.pending || !feasible.plans.length || !!outputError} onClick={() => generateRoll(true)}>ROLL 并生成</button>
         <div className="copy-actions">
           <button disabled={!out.artists} onClick={() => copy(out.artists)}>
             复制画师串

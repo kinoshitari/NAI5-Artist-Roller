@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
+import { hasNativeStreamHttp, NativeStreamError, nativeStreamRequest } from "./native-stream";
 
 export interface WireRequest {
   url: string;
@@ -6,6 +7,7 @@ export interface WireRequest {
   headers: Record<string, string>;
   body?: unknown;
   stream?: boolean;
+  responseType?: "bytes";
 }
 export class RequestSizeError extends Error {}
 export class PreviousResponseLost extends Error {
@@ -72,6 +74,7 @@ export async function request(
   httpUrl(r.url);
   if (signal?.aborted) throw new DOMException("已停止", "AbortError");
   const native = Capacitor.isNativePlatform();
+  const nativeStream = native && r.stream && hasNativeStreamHttp();
   const proxy =
     !native &&
     !(typeof __NAI5_BROWSER_ONLY__ !== "undefined" && __NAI5_BROWSER_ONLY__) &&
@@ -80,22 +83,29 @@ export async function request(
     ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
   let res: Response;
   try {
-    if (native && !r.stream) {
+    if (nativeStream) {
+      res = await nativeStreamRequest(r, signal);
+    } else if (native && !r.stream) {
       const nativeRes = await abortable(
         CapacitorHttp.request({
           url: r.url,
           method: r.method,
           headers: r.headers,
           data: r.body,
-          responseType: "text",
+          responseType: r.responseType === "bytes" ? "arraybuffer" : "text",
           connectTimeout: 20000,
-          readTimeout: 180000,
+          readTimeout: 600000,
           disableRedirects: true,
         }),
         signal,
       );
+      // Capacitor Android returns successful non-JSON arraybuffer responses as Base64.
+      const binary = r.responseType === "bytes" && nativeRes.status >= 200 && nativeRes.status < 300 &&
+        !new Headers(nativeRes.headers).get("content-type")?.includes("application/json");
       res = new Response(
-        typeof nativeRes.data === "string"
+        [204, 205, 304].includes(nativeRes.status) ? null : binary
+          ? Uint8Array.from(atob(nativeRes.data), c => c.charCodeAt(0))
+          : typeof nativeRes.data === "string"
           ? nativeRes.data
           : JSON.stringify(nativeRes.data),
         { status: nativeRes.status, headers: nativeRes.headers },
@@ -119,11 +129,12 @@ export async function request(
         referrerPolicy: "no-referrer",
       });
     }
-  } catch {
+  } catch (error) {
     if (signal?.aborted) throw new DOMException("已停止", "AbortError");
+    if (nativeStream) throw error instanceof NativeStreamError ? error : new NativeStreamError();
     throw new Error(
       native && r.stream
-        ? "流式连接失败。检查网络及跨域许可，或关闭流式输出后重试（使用 Android 原生 HTTP）。"
+        ? "WebView 流式连接失败。请检查网络、HTTPS 混合内容与跨域许可（CORS），或关闭流式输出后重试。"
         : proxy || native
           ? "无法连接服务，请检查地址、网络与服务状态。"
           : "浏览器无法连接。检查网络、HTTPS 混合内容及供应商的跨域许可（CORS），或使用桌面本地服务。",
@@ -132,7 +143,11 @@ export async function request(
   if (!res.ok) {
     if ((res.status === 400 || res.status === 404) &&
         r.body && typeof r.body === "object" && "previous_response_id" in r.body) {
-      const detail = await res.json().catch(() => null);
+      const detail = await res.json().catch(error => {
+        if (signal?.aborted) throw new DOMException("已停止", "AbortError");
+        if (error instanceof NativeStreamError) throw error;
+        return null;
+      });
       if ((detail?.error?.code ?? detail?.code) === "previous_response_not_found")
         throw new PreviousResponseLost();
     }
@@ -153,6 +168,8 @@ export async function request(
     const hint =
       res.status === 401 || res.status === 403
         ? "检查 API Key 与模型权限"
+        : res.status >= 300 && res.status < 400
+          ? "服务返回重定向，请直接填写最终接口地址"
         : res.status === 429
           ? "额度或请求频率受限"
           : res.status === 404

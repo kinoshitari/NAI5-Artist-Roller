@@ -114,6 +114,13 @@ const mock = createServer(async (req, res) => {
   }
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   res.flushHeaders();
+  if ((data.input ?? data.messages)?.at(-1)?.content === "只回复 OK。") {
+    const events = req.url === "/v1/responses"
+      ? [{ type: "response.output_text.delta", delta: "OK" }, { type: "response.completed", response: {} }]
+      : [{ choices: [{ delta: { content: "OK" } }] }, "[DONE]"];
+    res.end(events.map(e => "data: " + (typeof e === "string" ? e : JSON.stringify(e)) + "\n\n").join(""));
+    return;
+  }
   if (req.url === "/v1/responses" && data.reasoning?.summary === "auto") {
     const send = (event) => res.write("data: " + JSON.stringify(event) + "\n\n");
     send({ type: "response.reasoning_summary_text.delta", output_index: 0, summary_index: 0, delta: reasoningNote });
@@ -203,7 +210,8 @@ try {
   await btn("拉取模型").click();
   await label("可用模型").selectOption("studio-test");
   await btn("测试连接").click();
-  await page.getByText("连接成功，模型已回应").waitFor();
+  await page.getByText("流式连接成功，模型已回应", { exact: true }).waitFor();
+  assert.equal(calls.at(-1).stream, true);
   await btn("检索").click();
   await label("当前检索供应商").selectOption({ label: "SearXNG" });
   await label("URL 模板").fill(api + "/search?q={{query}}");

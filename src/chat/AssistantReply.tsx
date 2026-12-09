@@ -1,4 +1,4 @@
-import { Children, isValidElement, memo, useEffect, useState } from "react";
+import { Children, createContext, isValidElement, memo, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import Markdown from "react-markdown";
 import type { Components } from "react-markdown";
@@ -9,11 +9,13 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  ImageIcon,
   WrapText,
 } from "lucide-react";
+import { ChatImageCard, type ChatImages } from "../imagegen/ChatImage";
 import { copyTextToClipboard } from "../browser-io";
 
-function CodeBlock({ body, language }: { body: string; language: string }) {
+function CodeBlock({ body, language, onImage }: { body: string; language: string; onImage?: () => void }) {
   const [wrap, setWrap] = useState(false);
   const [folded, setFolded] = useState(false);
   const [copied, setCopied] = useState<"idle" | "done" | "failed">("idle");
@@ -31,8 +33,10 @@ function CodeBlock({ body, language }: { body: string; language: string }) {
       <div className="chat-code-bar">
         <span className="chat-code-language">
           <Code2 size={15} aria-hidden />
-          {language}
+          <span title={language}>{language}</span>
         </span>
+        {onImage && <button type="button" className="code-tool code-image-action" aria-label="用此提示词生图"
+          title="用此提示词生图" onClick={onImage}><ImageIcon size={15}/><span>用此提示词生图</span></button>}
         <button
           type="button"
           className="code-tool"
@@ -94,8 +98,10 @@ function CodeBlock({ body, language }: { body: string; language: string }) {
   );
 }
 
+const imagesContext = createContext<ChatImages | undefined>(undefined);
 const components: Components = {
-  pre({ children }) {
+  pre({ children, node }) {
+    const images = useContext(imagesContext);
     const code = Children.toArray(children)[0];
     if (
       !isValidElement<{ className?: string; children?: ReactNode }>(code) ||
@@ -109,7 +115,11 @@ const components: Components = {
         : "";
     const language =
       /(?:^|\s)language-(\S+)/.exec(code.props.className ?? "")?.[1] || "text";
-    return <CodeBlock body={body} language={language.toUpperCase()} />;
+    const scope = images?.scope + ":code:" + (node?.position?.start.offset ?? 0);
+    if (images && language.toLowerCase() === "image-gen")
+      return <ChatImageCard key={scope} scope={scope} text={body} controls={images}/>;
+    return <CodeBlock body={body} language={language.toUpperCase()}
+      onImage={images && body.trim() ? () => images.usePrompt(body, scope) : undefined}/>;
   },
   table({ children }) {
     return (
@@ -134,14 +144,16 @@ const components: Components = {
 const plugins = [remarkGfm];
 export const AssistantReply = memo(function AssistantReply({
   text,
+  images,
 }: {
   text: string;
+  images?: ChatImages;
 }) {
   return (
     <div className="chat-message-text chat-markdown">
-      <Markdown remarkPlugins={plugins} components={components} skipHtml>
-        {text}
-      </Markdown>
+      <imagesContext.Provider value={images}>
+        <Markdown remarkPlugins={plugins} components={components} skipHtml>{text}</Markdown>
+      </imagesContext.Provider>
     </div>
   );
 });

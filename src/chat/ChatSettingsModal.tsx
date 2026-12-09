@@ -65,7 +65,10 @@ import {
   copyTextToClipboard,
 } from "../browser-io";
 
-export type SettingsTab = "model" | "context" | "search" | "prompt" | "backup";
+import { ImageIcon } from "lucide-react";
+import { ImageSettingsPanel } from "../imagegen/ImageSettings";
+
+export type SettingsTab = "image" | "model" | "context" | "search" | "prompt" | "backup";
 type Props = {
   s: ChatState;
   update: (f: (s: ChatState) => ChatState) => void;
@@ -201,6 +204,7 @@ function Tools({
 }
 const tabs = [
   ["model", "模型", Plug],
+  ["image", "生图", ImageIcon],
   ["context", "上下文", Layers],
   ["search", "检索", Radar],
   ["prompt", "提示词", ScrollText],
@@ -445,6 +449,7 @@ export function ChatSettingsModal({
         ))}
       </nav>
       <div className="chat-settings-body" key={tab}>
+        {tab === "image" && <ImageSettingsPanel/>}
         {tab === "model" && (
           <>
             <div className="chat-section-line">
@@ -745,13 +750,13 @@ export function ChatSettingsModal({
                   onClick={() =>
                     void test(async (signal) => {
                       await generate(
-                        { ...p, stream: false },
+                        p,
                         "",
                         [{ role: "user", content: "只回复 OK。" }],
                         () => {},
                         signal,
                       );
-                      return "连接成功，模型已回应";
+                      return p.stream ? "流式连接成功，模型已回应" : "连接成功，模型已回应";
                     })
                   }
                 >

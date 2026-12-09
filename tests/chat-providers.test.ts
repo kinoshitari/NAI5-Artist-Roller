@@ -11,6 +11,7 @@ import {
 import { request, RequestSizeError } from "../src/chat/transport";
 import type { Protocol } from "../src/chat/types";
 vi.mock("@capacitor/core", () => ({
+  registerPlugin: () => ({}),
   Capacitor: { isNativePlatform: vi.fn() },
   CapacitorHttp: { request: vi.fn() },
 }));
@@ -291,6 +292,7 @@ describe("协议与上下文", () => {
     });
     await request(spec);
     expect(CapacitorHttp.request).toHaveBeenCalledOnce();
+    expect(CapacitorHttp.request).toHaveBeenCalledWith(expect.objectContaining({ readTimeout: 600000 }));
     expect(f).toHaveBeenCalledTimes(2);
   });
   it("区分本机与直连接口的 HTTP 413，只显示大小，不回显上游正文", async () => {
