@@ -111,6 +111,7 @@ export interface ResponseLink {
 export interface GenerationResult {
   responseId?: string;
   reportedTier?: string;
+  incomplete?: boolean;
 }
 
 export function contextWindow<T extends { role: Role }>(
@@ -462,6 +463,7 @@ export async function generate(
 ): Promise<GenerationResult> {
   const res = await request(buildChatRequest(p, system, msgs, link), signal);
   const result: GenerationResult = {};
+  let terminal = false;
   const completed = (value: unknown) => {
     if (!value || typeof value !== "object") return;
     if ("id" in value && typeof value.id === "string" && value.id)
@@ -481,6 +483,14 @@ export async function generate(
     if (usage) observe?.onUsage(usage);
     readSummary?.(packet);
   };
+  const checkFinish = (packet: any) => {
+    const reason = packet.choices?.[0]?.finish_reason ?? packet.candidates?.[0]?.finishReason
+      ?? packet.delta?.stop_reason ?? packet.stop_reason;
+    if (reason) {
+      terminal = true;
+      if (!["stop", "STOP", "end_turn", "stop_sequence"].includes(reason)) result.incomplete = true;
+    }
+  };
   let got = false;
   const add = (t: string) => {
     if (t) {
@@ -494,7 +504,7 @@ export async function generate(
   ) {
     observe?.onStream();
     await readSSE(res, (data) => {
-      if (data === "[DONE]") return true;
+      if (data === "[DONE]") { terminal = true; return true; }
       let json;
       try {
         json = JSON.parse(data);
@@ -505,6 +515,7 @@ export async function generate(
           (json.error?.code ?? json.response?.error?.code ?? json.code) === "previous_response_not_found")
         throw new PreviousResponseLost();
       report(json);
+      checkFinish(json);
       if (
         p.protocol === "openai-responses" &&
         json.type === "response.incomplete"
@@ -518,12 +529,14 @@ export async function generate(
         json.type === "response.completed"
       ) {
         completed(json.response);
+        terminal = true;
         if (!got) add(extract(json.response ?? json, p.protocol, false));
         return true;
       }
       add(extract(json, p.protocol, true));
-      if (json.type === "message_stop") return true;
+      if (json.type === "message_stop") { terminal = true; return true; }
     });
+    if (!terminal) result.incomplete = true;
   } else {
     let json;
     try {
@@ -534,6 +547,7 @@ export async function generate(
       throw new Error("模型未返回 JSON；请检查协议和接口地址");
     }
     report(json);
+    checkFinish(json);
     add(extract(json, p.protocol, false));
     if (p.protocol === "openai-responses" && json.status === "incomplete")
       throw new Error("模型提前结束了本次回复");

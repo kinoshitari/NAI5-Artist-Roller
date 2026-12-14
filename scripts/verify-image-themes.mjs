@@ -23,7 +23,7 @@ const chatReply = [
   "Moon above the tide, fine paper texture",
   "~~~",
 ].join("\n");
-let png, zip, api, mock, web;
+let png, zip, api, mock, web, finishAuto;
 const btn = (page, name) => page.getByRole("button", { name, exact: true });
 const label = (page, name) => page.getByLabel(name, { exact: true });
 const key = "nai5-image-settings-v1";
@@ -53,6 +53,59 @@ async function imageReady(p, selector) {
     const img = document.querySelector(sel);
     return img?.naturalWidth === 720 && img?.naturalHeight === 480;
   }, selector);
+}
+async function checkViewer(p, parent, name, mobile) {
+  await btn(parent, "放大生成图片").click();
+  const dialog = p.getByRole("dialog",{name:"生成图片", exact:true});
+  const stage = dialog.locator(".viewer-stage");
+  const img = dialog.getByAltText("生成图片大图");
+  await img.waitFor();
+  const initial = await img.boundingBox(), bounds = await stage.boundingBox();
+  const x = Math.round(bounds.x + bounds.width/2), y = Math.round(bounds.y + bounds.height/2);
+  const width = async () => (await img.boundingBox()).width;
+  assert(initial.width <= bounds.width + 1 && initial.height <= bounds.height + 1);
+  await btn(dialog,"放大图片").click();
+  assert(await width() > initial.width);
+  await btn(dialog,"缩小图片").click();
+  assert(Math.abs(await width()-initial.width) < 1);
+  await btn(dialog,"原始尺寸").click();
+  assert(Math.abs(await width()-720) < 1);
+  await btn(dialog,"适应窗口").click();
+  if (mobile) {
+    const client = await p.context().newCDPSession(p);
+    const touch = (type, points) => client.send("Input.dispatchTouchEvent", {
+      type, touchPoints:points.map((dx,id) => ({id,x:x+dx,y})),
+    });
+    await touch("touchStart",[-42,42]);
+    await touch("touchMove",[-80,80]);
+    await touch("touchMove",[-110,110]);
+    await touch("touchEnd",[]);
+    assert(await width() > initial.width*2, "pinch did not enlarge the image");
+    const before = await img.boundingBox();
+    await touch("touchStart",[0]);
+    await touch("touchMove",[56]);
+    await touch("touchEnd",[]);
+    assert((await img.boundingBox()).x > before.x + 30, "touch drag did not pan");
+    await client.detach();
+  } else {
+    await p.mouse.move(x,y);
+    await p.mouse.wheel(0,-220);
+    await p.waitForFunction(w=>document.querySelector(".viewer-stage img").getBoundingClientRect().width > w,initial.width);
+    await p.mouse.wheel(0,-220);
+    await p.waitForFunction(w=>document.querySelector(".viewer-stage img").getBoundingClientRect().width > w*2,initial.width);
+    const before = await img.boundingBox();
+    await p.mouse.down();
+    await p.mouse.move(x+65,y+40,{steps:4});
+    await p.mouse.up();
+    assert((await img.boundingBox()).x > before.x+40, "mouse drag did not pan");
+  }
+  await shot(p,name+"-zoom");
+  await btn(dialog,"适应窗口").click();
+  assert(Math.abs(await width()-initial.width)<1);
+  assert(Math.abs((await img.boundingBox()).x-initial.x)<1);
+  await shot(p,name+"-fit");
+  await btn(dialog,"关闭弹窗").click();
+  await dialog.waitFor({state:"hidden"});
 }
 async function scanLayout(p, device, mode) {
   await label(p, "界面主题").selectOption(mode);
@@ -126,7 +179,7 @@ try {
     calls.push({ url: req.url, auth: req.headers.authorization, data });
     const send = (type, content, status = 200) => { res.writeHead(status, { "Content-Type":type }); res.end(content); };
     if (req.url === "/v1/images/generations") {
-      if (data.prompt.startsWith("busy fixture")) return send("application/json","{}",429);
+      if (data.prompt.endsWith("busy fixture")) return send("application/json","{}",429);
       await new Promise(r => setTimeout(r, 120));
       send("application/json", JSON.stringify({ data: [data.response_format === "url"
         ? { url: api + "/picture.png" } : { b64_json: png.toString("base64") }] }));
@@ -134,6 +187,16 @@ try {
     else if (req.url === "/picture.png") send("image/png",png);
     else if (req.url === "/v1/models") send("application/json",JSON.stringify({data:[{id:"studio-vision"}]}));
     else if (req.url === "/v1/chat/completions") {
+      const question = data.messages.at(-1)?.content;
+      if (typeof question === "string" && question.startsWith("自动测试")) {
+        const content = chatReply.replace('"negative":"文字、水印"', '"scale":7.3,"cfg_rescale":0,"steps":31') +
+          '\n~~~image-gen\n{"prompt":"不要重复请求"}\n~~~';
+        if (!data.stream) return send("application/json",JSON.stringify({ choices:[{message:{content}}] }));
+        res.writeHead(200, {"Content-Type":"text/event-stream"});
+        res.write("data: "+JSON.stringify({choices:[{delta:{content}}]})+"\n\n");
+        finishAuto = () => res.end("data: [DONE]\n\n");
+        return;
+      }
       if (data.stream) send("text/event-stream","data: "+JSON.stringify({choices:[{delta:{content:chatReply}}]})+"\n\ndata: [DONE]\n\n");
       else send("application/json",JSON.stringify({choices:[{message:{content:chatReply}}]}));
     } else send("application/json","{}",404);
@@ -163,23 +226,52 @@ try {
     assert.equal(calls.at(-1).auth, undefined);
     await btn(p, "关闭弹窗").click();
 
-    await p.locator(".studio-prompt summary").click();
+    const tabs = p.getByRole("group",{name:"输出预览"});
+    const editor = label(p,"提示词输出");
+    const original = await editor.inputValue();
+    await editor.fill("draft");
+    await btn(p, "撤销编辑").click();
+    assert.equal(await editor.inputValue(), original);
+    await btn(p, "重做编辑").click();
+    assert.equal(await editor.inputValue(), "draft");
+    await editor.press("Control+z");
+    assert.equal(await editor.inputValue(), original);
+    await editor.press("Control+Shift+z");
+    assert.equal(await editor.inputValue(), "draft");
+    await btn(p,"还原抽取文本").click();
+    await btn(tabs,"画师串").click();
+    await editor.fill("studio ink");
+    await btn(tabs,"画师＋预设").click();
+    assert((await editor.inputValue()).startsWith("studio ink, "));
+    await editor.fill("edited composition");
+    await btn(tabs,"主体提示词").click();
+    await label(p,"主体提示词").fill("草稿");
+    await btn(p,"撤销编辑").click();
+    assert.equal(await label(p,"主体提示词").inputValue(),"");
+    await btn(tabs,"画师＋预设").click();
+    assert.equal(await editor.inputValue(),"edited composition");
+    await btn(panelButtons,"生成当前串").click();
+    await imageReady(p,".studio-image-result .generation-image img");
+    assert.equal(calls.findLast(x=>x.url==="/v1/images/generations").data.prompt,"edited composition");
+    await btn(p,"删除生成图片").click();
+    await btn(p,"确认删除").click();
+    await p.locator(".studio-image-result .generation-image").waitFor({state:"hidden"});
+    if (narrow) await btn(p.getByRole("group",{name:"工作区",exact:true}),"画师串").click();
+    await btn(tabs,"主体提示词").click();
     await label(p,"主体提示词").fill("月与海，单色极简插画");
     const before = await p.evaluate(k=>JSON.parse(localStorage.getItem(k)).result.seed,studioKey);
     await btn(narrow ? mobileBar : panelButtons,"ROLL 并生成").click();
     await imageReady(p,".studio-image-result .generation-image img");
     assert.notEqual(await p.evaluate(k=>JSON.parse(localStorage.getItem(k)).result.seed,studioKey),before);
     const request = calls.findLast(x=>x.url==="/v1/images/generations");
-    assert(request.data.prompt.startsWith("月与海，单色极简插画, "));
+    assert(request.data.prompt.endsWith(", 月与海，单色极简插画"));
     assert.equal(request.auth,"Bearer fixture-image-only");
     const exactArtists = await p.locator(".generation-artists").textContent();
-    assert(request.data.prompt.includes(exactArtists));
+    assert(request.data.prompt.startsWith(exactArtists + ", "));
     const download = p.waitForEvent("download");
     await p.getByRole("link",{name:"下载",exact:true}).click();
     assert((await readFile(await (await download).path())).equals(png));
-    await btn(p,"放大生成图片").click();
-    await p.getByAltText("生成图片大图").waitFor();
-    await btn(p,"关闭弹窗").click();
+    await checkViewer(p, p.locator(".studio-image-result"), device+"-studio", narrow);
     await btn(p,"重绘").click();
     await p.locator(".generation-history button").nth(1).waitFor();
     await p.locator(".generation-history button").nth(1).click();
@@ -206,8 +298,46 @@ try {
     assert.equal(await label(p,"生图基础地址").inputValue(),api+"/v1");
     await configure(p,"novelai",api);
     await label(p,"采样步数").fill("23");
+    await label(p,"提示词引导值").fill("6.5");
+    await label(p,"缩放引导值").fill("0.04");
+    await btn(p,"提高缩放引导值").click();
+    await label(p,"测试提示词").fill("测试内容\n保留换行");
+    await btn(p,"新建预设").click();
+    await label(p,"预设名称").fill("水彩");
+    await label(p,"预设内容").fill("fine watercolor");
     await btn(p,"保存生图设置").click();
+    await p.getByText("生图设置已保存到本机",{exact:true}).waitFor();
     await btn(p,"关闭弹窗").click();
+    await p.reload();
+    await btn(panelButtons,"生图设置").click();
+    assert.equal(await label(p,"测试提示词").inputValue(),"测试内容\n保留换行");
+    assert.equal(await label(p,"缩放引导值").inputValue(),"0.05");
+    assert.equal(await label(p,"提示词引导值").inputValue(),"6.5");
+    await btn(p,"测试生图").click();
+    await imageReady(p,".image-settings .generation-image img");
+    assert.equal(calls.at(-1).data.input, "fine watercolor, 测试内容\n保留换行");
+    assert.equal(calls.at(-1).data.parameters.cfg_rescale,0.05);
+    await btn(p,"关闭弹窗").click();
+    await label(p,"套用画师串预设").selectOption({label:"水彩"});
+    assert((await editor.inputValue()).startsWith("fine watercolor, "));
+    await btn(p,"调配台生图参数").click();
+    await btn(p,"提高提示词引导值").click();
+    await shot(p,device+"-guidance");
+    await btn(p,"保存为默认值").click();
+    await label(p,"界面主题").selectOption("dark");
+    await shot(p,device+"-editor");
+    await btn(tabs,"主体提示词").click();
+    await label(p,"主体提示词").fill("山中小屋");
+    await btn(tabs,"画师＋预设").click();
+    const studioText = await editor.inputValue();
+    await btn(panelButtons,"生成当前串").click();
+    await p.locator(".studio-image-result .generation-history button").nth(1).waitFor();
+    assert.equal(calls.at(-1).data.input, studioText + ", 山中小屋");
+    assert.equal(calls.at(-1).data.parameters.scale, 6.6);
+    assert.equal(calls.at(-1).data.parameters.cfg_rescale, 0.05);
+    await p.reload();
+    assert.equal(await editor.inputValue(),studioText);
+    await btn(p,"AI 聊天").click();
     await btn(p,"生图工具").click();
     await label(p,"聊天消息").fill("画一张月夜插画。");
     await btn(p,"发送").click();
@@ -220,7 +350,11 @@ try {
     await imageReady(p,".chat-image-card .generation-image img");
     assert.equal(calls.filter(x=>x.url==="/ai/generate-image").length,genCount+1);
     assert.equal(calls.at(-1).data.parameters.steps,23);
+    assert.equal(calls.at(-1).data.parameters.scale,6.6);
+    assert.equal(calls.at(-1).data.parameters.cfg_rescale,0.05);
+    assert.equal(calls.at(-1).data.input,"fine watercolor, 月与海，单色极简插画");
     assert.equal(calls.at(-1).data.parameters.negative_prompt,"文字、水印");
+    await checkViewer(p,card,device+"-chat",narrow);
     await btn(card,"作为图片附件").click();
     await p.locator(".chat-entry .chat-file").waitFor();
     const code = p.getByRole("region",{name:"TEXT 代码块"}).first();
@@ -243,6 +377,47 @@ try {
     assert(!saved.includes("fixture-image-only") && !saved.includes("fixture-chat-only"));
     assert.equal(JSON.parse(saved).attachmentData[Object.keys(JSON.parse(saved).attachmentData)[0]],png.toString("base64"));
     await btn(p,"关闭弹窗").click();
+    const countImages = () => calls.filter(x => x.url === "/ai/generate-image").length;
+    const beforeAuto = countImages();
+    await btn(p,"自动生图").click();
+    await label(p,"聊天消息").fill("自动测试：画月亮，提示词引导值 7.3，缩放引导值 0。");
+    await btn(p,"发送").click();
+    await p.locator("article.assistant:last-of-type .chat-code").first().waitFor();
+    assert.equal(countImages(),beforeAuto);
+    finishAuto();
+    await imageReady(p,"article.assistant:last-of-type .chat-image-card .generation-image img");
+    assert.equal(countImages(),beforeAuto + 1);
+    assert.equal(calls.at(-1).data.parameters.scale,7.3);
+    assert.equal(calls.at(-1).data.parameters.cfg_rescale,0);
+    assert.equal(calls.at(-1).data.parameters.steps,23);
+    assert.equal(calls.at(-1).data.input,"fine watercolor, 月与海，单色极简插画");
+    await p.locator("article.assistant").nth(2).locator(".chat-image-card").first().scrollIntoViewIfNeeded();
+    await shot(p,device+"-automatic");
+    await btn(p,"聊天设置").click();
+    await label(p,"流式输出").uncheck();
+    await btn(p,"关闭弹窗").click();
+    await label(p,"聊天消息").fill("自动测试：再画一张。");
+    await btn(p,"发送").click();
+    await p.locator("article.assistant").nth(3).getByAltText("生成图片",{exact:true}).waitFor();
+    assert.equal(countImages(),beforeAuto + 2);
+    assert.equal(calls.at(-1).data.parameters.scale,6.6);
+    assert.equal(calls.at(-1).data.parameters.cfg_rescale,0.05);
+    await label(p,"聊天消息").fill("只写提示词，先不要生图。");
+    await btn(p,"发送").click();
+    await p.locator("article.assistant").nth(4).getByRole("region",{name:"生图卡片"}).waitFor();
+    await p.reload();
+    await btn(p,"AI 聊天").click();
+    await p.locator("article.assistant").nth(3).getByAltText("生成图片",{exact:true}).waitFor();
+    assert.equal(countImages(),beforeAuto + 2);
+    assert.equal(await btn(p,"自动生图").getAttribute("aria-pressed"), "true");
+    if (narrow) {
+      await p.setViewportSize({width:360,height:800});
+      await shot(p,"mobile-360-tools");
+      const controls = await p.locator(".chat-compose-tools button").evaluateAll(nodes =>
+        nodes.map(b => { const {width,height,top} = b.getBoundingClientRect(); return {width,height,top}; }));
+      assert(controls.every(b => b.width >= 44 && b.height >= 44 && b.top === controls[0].top), JSON.stringify(controls));
+      await p.setViewportSize(viewport);
+    }
     await btn(p,"画师调配台").click();
     for (const mode of ["light","dark"]) {
       if (narrow) await p.getByRole("group",{name:"工作区",exact:true}).getByRole("button",{name:"抽取结果",exact:true}).click();
@@ -263,7 +438,7 @@ try {
   await configure(offline,"novelai",generated());
   await btn(offline,"测试生图").click();
   await imageReady(offline,".image-settings .generation-image img");
-  console.log("PASS: desktop proxy, OpenAI URL, NovelAI ZIP, ROLL and redraw, draft attachment and backup, 22 theme screenshots, offline cross-origin ZIP.");
+  console.log("PASS: desktop/mobile editor history, persisted presets, guidance overrides, manual + automatic generation (stream and JSON), no replay, OpenAI URL, NovelAI ZIP, ROLL, attachment backup, themes, offline ZIP.");
 } finally {
   await browser.close();
   if(web) await new Promise(r=>web.httpServer.close(r));

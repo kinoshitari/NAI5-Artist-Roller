@@ -1,25 +1,43 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ImagePreview } from "./ImagePreview";
-import { defaults, imageSettingsKey, loadImageSettings, type ImageProfile, type ImageProvider } from "./protocol";
+import { Plus, Trash2 } from "lucide-react";
+import { uid } from "../chat/types";
+import { GuidanceFields } from "./GuidanceFields";
+import { PresetSelect, useStudio } from "./ImageStudio";
+import { defaults, promptLimit, withArtistPreset, type ImageProfile, type ImageProvider, type ImageSettings, type ImageToolMode } from "./protocol";
 import { useImages } from "./use-images";
 
 export function ImageSettingsPanel() {
-  const [settings, update] = useState(loadImageSettings);
+  const studio = useStudio();
+  const [settings, update] = useState(studio.settings);
+  const [mode, setMode] = useState(studio.mode);
   const [feedback, setFeedback] = useState("");
-  const [testPrompt, setTestPrompt] = useState("A small white ceramic cat on a plain grey studio backdrop, soft window light");
+  const [error, setError] = useState("");
   const job = useImages("settings-test");
-  const { provider } = settings;
+  const testArea = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (job.pending || job.error) testArea.current?.scrollIntoView({ block: "nearest" });
+  }, [job.pending, job.error]);
+  const { provider, presets, artistPreset, testPrompt } = settings;
   const profile = settings[provider];
-  const patch = (change: Partial<ImageProfile>) => {
-    update(current => ({ ...current, [provider]: { ...current[provider], ...change } }));
-    setFeedback("");
+  const choices = [...presets, ...studio.sources];
+  const selected = choices.find(x => x.id === artistPreset);
+  const custom = presets.find(x => x.id === artistPreset);
+  const change = (values: Partial<ImageSettings>) => {
+    update(current => ({ ...current, ...values }));
+    setFeedback(""); setError("");
   };
-  const persist = () => {
+  const patch = (values: Partial<ImageProfile>) => change({ [provider]: { ...profile, ...values } });
+  const persist = (test = false) => {
+    setFeedback(""); setError("");
     try {
-      localStorage.setItem(imageSettingsKey, JSON.stringify(settings));
-      setFeedback("生图设置已保存到本机");
-      return true;
-    } catch { setFeedback("无法保存生图设置，请检查本机存储。"); return false; }
+      const input = withArtistPreset({ prompt: testPrompt }, artistPreset, choices);
+      studio.save(settings, mode);
+      if (test) void job.run(input, settings);
+      else setFeedback("生图设置已保存到本机");
+    } catch (e) {
+      setError(e instanceof DOMException ? "无法保存生图设置，请检查本机存储。" : (e as Error).message);
+    }
   };
   return <section className="image-settings">
     <div className="image-setting-intro">
@@ -27,33 +45,55 @@ export function ImageSettingsPanel() {
       <p>聊天生图和画师调配台共用此设置。密钥仅保存在本机，不随备份或设备同步发送。</p>
     </div>
     <div className="image-setting-fields">
-      <label>生图供应商<select aria-label="生图供应商" value={provider} onChange={e => {
-        update(current => ({ ...current, provider: e.target.value as ImageProvider }));
-        setFeedback("");
-      }}><option value="openai">OpenAI Images 兼容</option><option value="novelai">NovelAI</option></select></label>
+      <label>生图供应商<select aria-label="生图供应商" value={provider} onChange={e => change({ provider: e.target.value as ImageProvider })}><option value="openai">OpenAI Images 兼容</option><option value="novelai">NovelAI</option></select></label>
       <label>模型 ID<input placeholder={defaults[provider].model} value={profile.model} onChange={e => patch({ model: e.target.value })}/></label>
       <label>生图基础地址<input spellCheck={false} inputMode="url" placeholder={defaults[provider].baseUrl} value={profile.baseUrl} onChange={e => patch({ baseUrl: e.target.value })}/></label>
       <label>生图 API Key<input type="password" autoComplete="off" value={profile.apiKey} onChange={e => patch({ apiKey: e.target.value })}/></label>
       <label className="image-setting-sample">生图尺寸<input value={profile.size} placeholder="宽x高" onChange={e => patch({ size: e.target.value })}/></label>
       {provider === "openai" ? <label className="image-setting-sample image-setting-format">返回格式<select aria-label="返回格式" value={profile.format} onChange={e => patch({ format: e.target.value as ImageProfile["format"] })}>
         <option value="auto">跟随模型（推荐）</option><option value="b64_json">Base64（兼容接口）</option><option value="url">URL（兼容接口）</option>
-      </select></label> : <>
-        <label className="image-setting-sample">采样步数<input type="number" min={1} max={50} value={profile.steps} onChange={e => patch({ steps: Number(e.target.value) })}/></label>
-        <label className="image-setting-sample">CFG<input type="number" min={0} max={10} step={0.1} value={profile.cfg} onChange={e => patch({ cfg: Number(e.target.value) })}/></label>
-      </>}
+      </select></label> : null}
+      <label className={provider === "openai" ? "image-setting-wide" : "image-setting-sample image-setting-format"}>聊天生图<select aria-label="聊天生图" value={mode}
+        onChange={e => { setMode(e.target.value as ImageToolMode); change({}); }}>
+        <option value="off">关闭工具</option><option value="on">手动确认</option><option value="auto">自动生图</option>
+      </select></label>
+      {mode === "auto" && <small className="image-setting-wide">助手提交生图请求后自动生成，每次新回复最多一张，可能消耗额度。</small>}
+      {provider === "novelai" && <GuidanceFields values={profile} change={patch}/>}
       <label className="image-setting-wide">负面提示词<textarea aria-label="负面提示词" rows={2} value={profile.negative} onChange={e => patch({ negative: e.target.value })}/></label>
     </div>
-    <div className="image-setting-test">
-      <label>测试提示词<input value={testPrompt} onChange={e => setTestPrompt(e.target.value)}/></label>
-      <div className="generation-actions">
-        <button type="button" className="image-primary" onClick={persist}>保存生图设置</button>
-        <button type="button" disabled={!!job.pending || !testPrompt.trim()} onClick={() => {
-          if (persist()) void job.run({ prompt: testPrompt }, settings);
-        }}>测试生图</button>
+    <div className="image-preset-editor">
+      <div className="image-preset-row">
+        <label>预设画师串<PresetSelect value={artistPreset} choices={choices} onChange={id => change({ artistPreset: id })}/></label>
+        <button type="button" onClick={() => {
+          const item = { id: "custom:" + uid(), name: "自建画师串 " + (presets.length + 1), text: selected?.text ?? studio.sources[0].text };
+          change({ presets: [...presets, item], artistPreset: item.id });
+        }}><Plus size={15}/>新建预设</button>
+        {custom && <button type="button" aria-label="删除画师串预设" title="删除画师串预设，保存后生效"
+          onClick={() => change({ artistPreset: "", presets: presets.filter(p => p !== custom) })}><Trash2 size={16}/></button>}
       </div>
-      <small>测试会保存设置并发起一次真实请求，可能消耗供应商额度。普通网页和离线 HTML 需要服务允许浏览器跨域。</small>
-      {feedback && <p role="status">{feedback}</p>}
+      {custom ? <>
+        <label>预设名称<input value={custom.name} maxLength={48} onChange={e => change({
+          presets: presets.map(p => p === custom ? { ...p, name: e.target.value } : p),
+        })}/></label>
+        <label>预设内容<textarea aria-label="预设内容" rows={3} value={custom.text} maxLength={promptLimit} onChange={e => change({
+          presets: presets.map(p => p === custom ? { ...p, text: e.target.value } : p),
+        })}/></label>
+      </> : selected && <p className="image-preset-text">{selected.text}</p>}
+      <small>聊天和测试生图会把所选画师串放在提示词开头。调配台使用编辑框中的内容。</small>
+    </div>
+    <div className="image-setting-test" ref={testArea}>
+      <label>测试提示词<textarea aria-label="测试提示词" rows={2} value={testPrompt} maxLength={promptLimit}
+        onChange={e => change({ testPrompt: e.target.value })}/></label>
+      <small>测试会先保存设置，再调用生图服务，可能消耗额度。网页与离线 HTML 需要供应商允许跨域。</small>
       <ImagePreview job={job} compact/>
     </div>
+    <footer className="image-settings-footer">
+      <div className="generation-actions">
+        <button type="button" className="image-primary" onClick={() => persist()}>保存生图设置</button>
+        <button type="button" title="保存并调用生图接口，可能消耗额度" disabled={!!job.pending || !testPrompt.trim()} onClick={() => persist(true)}>测试生图</button>
+        {feedback && <span role="status">{feedback}</span>}
+      </div>
+      {error && <p role="alert" className="generation-error">{error}</p>}
+    </footer>
   </section>;
 }

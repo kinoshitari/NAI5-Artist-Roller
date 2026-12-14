@@ -1201,12 +1201,22 @@ body.resizing-row * {
   flex-shrink: 0;
 }
 .prompt-toolbar .segments {
-  width: 210px;
+  width: min(304px, 100%);
 }
 .prompt-toolbar .segments button {
-  min-height: 26px;
-  padding: 2px 8px;
+  min-height: 30px;
+  padding: 2px 4px;
 }
+.prompt-toolbar .segments button:first-child { flex: .77; }
+.prompt-edit-tools, .prompt-edit-tools > div, .studio-guidance-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.prompt-edit-tools { padding: 5px 10px 0; flex-wrap: wrap; }
+.prompt-edit-tools > div { gap: 1px; }
+.prompt-edit-tools > select { width: 106px; font-size: 13px; }
+.studio-guidance-button { margin-left: auto; font-size: 13px; padding-inline: 8px; font-variant-numeric: tabular-nums; }
 .output-options {
   display: flex;
   align-items: center;
@@ -1790,6 +1800,10 @@ body.resizing-row * {
   .prompt-toolbar .segments button {
     min-height: 44px;
   }
+  .prompt-edit-tools { padding-inline: 2px; gap: 3px; }
+  .prompt-edit-tools > select { width: 98px; }
+  .studio-guidance-button { padding-inline: 5px; }
+  .studio-guidance-button span { display: none; }
   .output-options {
     width: 100%;
     flex-wrap: wrap;

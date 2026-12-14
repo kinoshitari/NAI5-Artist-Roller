@@ -67,7 +67,7 @@ export function withResult(
     dataVersion: provenance.version,
   };
   const entry = resultRecord(s, result);
-  return { ...s, result, history: prependHistory(s.history, entry) };
+  return { ...s, edit: undefined, result, history: prependHistory(s.history, entry) };
 }
 export function initialState(): AppState {
   let s: AppState = {
@@ -139,6 +139,7 @@ export function restoreHistory(s: AppState, h: HistoryEntry): AppState {
   return {
     ...s,
     settings: structuredClone(h.settings),
+    edit: h.edit,
     result: structuredClone(h.result),
     restoredPreset: structuredClone(h.preset),
     poolId,

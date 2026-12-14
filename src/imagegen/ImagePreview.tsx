@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Download, ImageIcon, RotateCw, Trash2 } from "lucide-react";
-import { ChatDialog } from "../chat/ChatDialog";
+import { ImageViewer } from "./ImageViewer";
 import { imageName, hasNativeImageSave, saveNativeImage, type SavedImage } from "./store";
 import type { ImageJob } from "./use-images";
 
@@ -65,12 +65,11 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false }: {
       <details className="generation-info"><summary>提示词与生成参数</summary>
         <p>{image.input.prompt}</p>
         <small>{image.params.provider === "openai" ? "OpenAI 兼容" : "NovelAI"} · {image.params.model} · {image.params.size}
-          {image.params.steps !== undefined && (" · " + image.params.steps + " 步 · CFG " + image.params.cfg + " · 种子 " + image.params.seed)}</small>
+          {image.params.steps !== undefined && (" · " + image.params.steps + " 步 · 提示词引导值 " + image.params.cfg +
+            (image.params.cfgRescale !== undefined ? " · 缩放引导值 " + image.params.cfgRescale : "") + " · 种子 " + image.params.seed)}</small>
         {image.params.negative && <p>负面提示词：{image.params.negative}</p>}
       </details>
-      {zoom && <ChatDialog title="生成图片" onClose={() => setZoom(false)}>
-        <div className="generation-lightbox"><img src={url} alt="生成图片大图"/>{download}</div>
-      </ChatDialog>}
+      {zoom && <ImageViewer key={image.id} url={url} download={download} close={() => setZoom(false)}/>}
     </div>}
     {items.length > 1 && <div className="generation-history" aria-label="最近生成记录">
       {items.map(x => <Thumbnail key={x.id} image={x} current={x.id === image?.id} choose={() => { pick(x.id); setZoom(false); }}/>)}

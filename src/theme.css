@@ -83,7 +83,7 @@ html[data-theme] :is(.artist-item.checked,.artist-item.checked:hover) { backgrou
 html[data-theme] :is(.result-row,.artist-item,.sync-counts,.chat-divider,.chat-code-bar,.result-view) { border-color:var(--line); }
 html[data-theme] :is(.col-splitter::after,.grip-dots) { border-color:var(--control-line); }
 html[data-theme] :is(.seed-line,.constraint-note,.pending-note,.rank,.role-cell:disabled,.result-totals,.artist-item .star:not(.on)) { color:var(--dim); }
-html[data-theme] :is(.studio-prompt,.prompt-resize-wrap,.result-table,.artist-list,.history,.chat-image-card,.generation-error,.generation-enlarge) {
+html[data-theme] :is(.prompt-resize-wrap,.result-table,.artist-list,.history,.chat-image-card,.generation-error,.generation-enlarge) {
   border-radius:12px; border-color:var(--line);
 }
 html[data-theme] .prompt-resize-wrap textarea { padding:clamp(12px,2vw,24px); font-size:clamp(15px,1.25vw,18px); line-height:1.65; }
@@ -144,6 +144,13 @@ html[data-theme] .chat-code { border-radius:14px; }
 html[data-theme] .chat-rail-body :is(.chat-session.current, .chat-branches button[aria-current]) { box-shadow:none; }
 html[data-theme] .chat-context-control .chat-chip { border-radius:9999px 0 0 9999px; }
 html[data-theme] .chat-context-control select { border-radius:0 9999px 9999px 0; }
+html[data-theme] .chat-image-tool .chat-chip:not(:only-child):first-child { border-radius:999px 0 0 999px; border-right:0; }
+html[data-theme] .chat-image-tool .auto-toggle { border-radius:0 999px 999px 0; }
+html[data-theme] .chat-compose .chat-image-tool .auto-toggle[aria-pressed=true] { background:var(--action); color:var(--action-text); }
+html[data-theme] .guidance-row input[type=range]::-webkit-slider-runnable-track {
+  background:linear-gradient(to right,var(--scale-color) var(--fill),var(--control-line) var(--fill)); border-radius:999px; height:4px;
+}
+html[data-theme] .prompt-edit-tools .icon-button:disabled { opacity:.4; background:transparent; }
 html[data-theme] :is(.sync-panel,.sync-scope strong) { color:var(--text); }
 html[data-theme] :is(.sync-panel p,.sync-counts) { color:var(--dim); }
 html[data-theme] .sync-status i { background:var(--text); border-radius:50%; }
@@ -167,4 +174,7 @@ html[data-theme] ::-webkit-scrollbar-thumb { border:2px solid var(--canvas); bac
 }
 @media(prefers-reduced-motion:reduce) {
   html[data-theme] :is(button,.file-button,.image-download) { transition:none; }
+}
+@media (max-width:380px) {
+  html[data-theme] .chat-compose-tools:has(.auto-toggle) .chat-context-control select { width:50px; color:transparent; }
 }

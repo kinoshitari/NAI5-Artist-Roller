@@ -50,10 +50,10 @@ export function useImages(scope: string) {
     }
   };
   const redraw = (image: SavedImage) => {
-    const settings = loadImageSettings(), { provider, model, size, steps, cfg, negative } = image.params;
-    return run({ ...image.input, size, negative: negative ?? "" }, {
+    const settings = loadImageSettings(), { provider, model, size, steps, cfg, cfgRescale, negative } = image.params;
+    return run({ ...image.input, size, negative: negative ?? "", steps, cfg, cfgRescale: cfgRescale ?? 0 }, {
       ...settings, provider,
-      [provider]: { ...settings[provider], model, ...(steps !== undefined ? { steps, cfg } : {}) },
+      [provider]: { ...settings[provider], model },
     });
   };
   const remove = async (id: string) => {

@@ -325,6 +325,11 @@ function validateResult(v: unknown) {
     dataVersion: string(r.dataVersion, "数据版本"),
   };
 }
+function editedPrompt(value: unknown) {
+  if (value === undefined) return {};
+  const edit = object(value, "编辑稿");
+  return { edit: { artists: string(edit.artists, "编辑画师串"), combined: string(edit.combined, "编辑组合串") } };
+}
 export function validateBackup(v: unknown, builtin: Artist[]): AppState {
   const x = object(v, "备份");
   if (x.formatVersion !== 1) throw new Error("不支持此备份格式版本");
@@ -458,6 +463,7 @@ export function validateBackup(v: unknown, builtin: Artist[]): AppState {
       ...(typeof h.favoriteEditedAt === "number" && Number.isSafeInteger(h.favoriteEditedAt) && h.favoriteEditedAt >= 0 ? { favoriteEditedAt: h.favoriteEditedAt } : {}),
       ...(note !== undefined ? { note } : {}),
       ...(referenceImage !== undefined ? { referenceImage } : {}),
+      ...editedPrompt(h.edit),
       id: string(h.id, "历史 ID"),
       createdAt: string(h.createdAt, "历史时间"),
       favorite: h.favorite,
@@ -485,6 +491,8 @@ export function validateBackup(v: unknown, builtin: Artist[]): AppState {
   }
   return {
     formatVersion: 1,
+    ...editedPrompt(x.edit),
+    ...(x.subject === undefined ? {} : { subject: string(x.subject, "主体提示词") }),
     settings: validateSettings(x.settings),
     catalogSnapshot: builtin,
     importedArtists: imported,

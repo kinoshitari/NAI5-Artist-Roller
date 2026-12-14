@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { zipSync } from "fflate";
 import { composeRollPrompt, defaults, generateImage, imageRequest, novelZip, readImagePrompt, withImageTool } from "../src/imagegen/protocol";
 import { readTheme } from "../src/theme";
+import { chatImagePrompt, closedImageBlock, forbidsAutoImage, loadImageSettings, withArtistPreset } from "../src/imagegen/protocol";
 
 const png = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2bkAAAAASUVORK5CYII=", "base64"));
 const fixture = vi.hoisted(() => ({ native: false, request: vi.fn() }));
@@ -72,10 +73,70 @@ it("对话开关、提示词协议与调配台拼接采用同一输入结构", (
   expect(readImagePrompt('{"prompt":"雨后街道","apiKey":"ignore"}')).not.toHaveProperty("apiKey");
   expect(() => readImagePrompt('{"size":"malformed"}')).toThrow(/需要 prompt/);
   expect(composeRollPrompt(" 雨后白猫 ", { artists: "A", combined: "A, high quality, year 2025" })).toEqual({
-    artists: "A", prompt: "雨后白猫, A, high quality, year 2025",
+    artists: "A", prompt: "A, high quality, year 2025, 雨后白猫",
   });
 });
 it("显式保存现代主题，老用户和无法识别的值仍用 RimWorld", () => {
   expect(["light", "dark", "rimworld", "solarized", null].map(readTheme))
     .toEqual(["light", "dark", "rimworld", "rimworld", "rimworld"]);
+});
+
+it("旧生图设置保留 CFG 并迁移缩放值；测试提示词与命名预设原样恢复", () => {
+  const saved = { provider: "novelai", novelai: { cfg: 6.5 } };
+  const getItem = vi.fn(() => JSON.stringify(saved));
+  vi.stubGlobal("localStorage", { getItem });
+  const migrated = loadImageSettings();
+  expect(migrated.novelai).toMatchObject({ cfg: 6.5, cfgRescale: 0 });
+  expect(migrated.presets).toEqual([]);
+  const settings = { ...migrated, testPrompt: "白猫\n月光", artistPreset: "custom:1",
+    presets: [{ id: "custom:1", name: "水彩", text: "watercolor" }] };
+  getItem.mockReturnValue(JSON.stringify(settings));
+  expect(loadImageSettings()).toEqual(settings);
+  getItem.mockReturnValue(JSON.stringify({ ...settings, testPrompt: "" }));
+  expect(loadImageSettings().testPrompt).toBe("");
+});
+
+it("模型只覆盖本轮指定的 NovelAI 参数，保留零值且不污染下一次请求", () => {
+  const saved = { ...defaults, provider: "novelai" as const, novelai: { ...defaults.novelai, cfg: 6.5, cfgRescale: 0.05 } };
+  const text = '{"prompt":"moon","scale":7.2,"cfg_rescale":0,"steps":21}';
+  for (const [question, scale, rescale, steps] of [
+    ["来一张月夜插画",6.5,0.05,28], ["只把缩放引导值设成 0",6.5,0,28],
+    ["CFG 7.2",7.2,0.05,28], ["用 21 步",6.5,0.05,21], ["自动调参",7.2,0,21],
+    ["下一张也画月亮",6.5,0.05,28],
+  ] as const) {
+    const { wire, params } = imageRequest(saved, chatImagePrompt(text, question));
+    expect(wire.body).toMatchObject({ parameters: { scale, cfg_rescale: rescale, steps } });
+    expect(params).toMatchObject({ cfg: scale, cfgRescale: rescale, steps });
+  }
+  expect(() => readImagePrompt('{"prompt":"moon","cfg_rescale":1.1}')).toThrow(/缩放引导值/);
+  expect(() => readImagePrompt('{"prompt":"moon","scale":"0.4"}')).toThrow(/提示词引导值/);
+  expect(imageRequest(defaults, readImagePrompt(text)).wire.body).toEqual({ model:"gpt-image-1", prompt:"moon", size:"1024x1024", n:1 });
+  const profile = { ...saved.novelai, apiKey:"fixture-only" };
+  const system = withImageTool("", true, true, profile);
+  expect(system).toContain("cfg_rescale");
+  expect(system).not.toContain("fixture-only");
+});
+
+it("画师预设不重复附加，缺失时停止而不悄悄换串", () => {
+  const choices = [{ id: "artists", name: "当前画师", text: "  1.0::ink :: " }];
+  const input = { prompt:"{{a cat}}", cfgRescale: 0.03 };
+  const composed = withArtistPreset(input, "artists", choices);
+  expect(composed).toEqual({ prompt:"1.0::ink ::, {{a cat}}", artists: "1.0::ink ::", cfgRescale: 0.03 });
+  expect(withArtistPreset({prompt:"a cat, 1.0::ink ::, outdoors"}, "artists", choices).prompt).toBe("1.0::ink ::, a cat, outdoors");
+  expect(composeRollPrompt("pink", { artists:"ink", combined:"ink" }).prompt).toBe("ink, pink");
+  expect(composeRollPrompt("  ", { artists:"A", combined:"A, shade" }).prompt).toBe("A, shade");
+  expect(withArtistPreset(composed, "artists", choices)).toEqual(composed);
+  expect(withArtistPreset(input, "", choices)).toEqual(input);
+  expect(() => withArtistPreset(input, "deleted", choices)).toThrow(/不可用/);
+  expect(readImagePrompt("{{a cat}}")).toEqual({ prompt:"{{a cat}}" });
+});
+
+it("自动生图只接受闭合且标记正确的代码块", () => {
+  expect(forbidsAutoImage("不要生图，只写提示词")).toBe(true);
+  expect(forbidsAutoImage("直接生图，不要文字")).toBe(false);
+  expect(() => readImagePrompt('{prompt:"invalid"}')).toThrow(/JSON/);
+  expect(closedImageBlock("~~~image-gen\nnight\n~~~")).toBe(true);
+  expect(closedImageBlock("```image-gen\r\nnight\r\n```")).toBe(true);
+  for (const s of ["~~~text\nnight\n~~~","~~~image-gen\nnight","~~~~image-gen\nnight\n~~~","~~~image-gen\nnight\n```"])
+    expect(closedImageBlock(s)).toBe(false);
 });

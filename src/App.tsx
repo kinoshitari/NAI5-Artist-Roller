@@ -12,6 +12,9 @@ import {
   Database,
   Lock,
   LockOpen,
+  Undo2,
+  Redo2,
+  RotateCcw,
   RefreshCw,
   Search,
   Settings2,
@@ -77,6 +80,9 @@ import { loadChat } from "./chat/storage";
 import { SyncDialog } from "./sync/SyncDialog";
 import { ChatDialog } from "./chat/ChatDialog";
 import { ImageSettingsPanel } from "./imagegen/ImageSettings";
+import { ImageStudio, PresetSelect, useStudioState } from "./imagegen/ImageStudio";
+import { StudioGuidance } from "./imagegen/GuidanceFields";
+import { usePromptEditor, type PromptTab } from "./prompt-editor";
 import { ImagePreview } from "./imagegen/ImagePreview";
 import { composeRollPrompt } from "./imagegen/protocol";
 import { useImages } from "./imagegen/use-images";
@@ -326,10 +332,18 @@ function TotalControls({
   );
 }
 
+function currentOutput(state: AppState) {
+  try {
+    return { computed: outputs(state.result?.rows ?? [], chosenPreset(state), state.settings), outputError: "" };
+  } catch (e) {
+    // Full backups may contain unfinished numeric fields (for example, half a year).
+    return { computed: { artists: "", quality: "", combined: "" }, outputError: (e as Error).message };
+  }
+}
+
 export default function App() {
   const [theme, setTheme] = useTheme();
   const [resultView, setResultView] = useState<"artists" | "image">("artists");
-  const [subject, setSubject] = useState("");
   const [imageSettings, setImageSettings] = useState(false);
   const imageJob = useImages("studio");
   const [chatOpen, setChatOpen] = useState(false), [chatMounted, setChatMounted] = useState(false);
@@ -340,7 +354,7 @@ export default function App() {
   const chatPort = useRef<SyncChatHandle>(null);
   const [syncInvite, setSyncInvite] = useState<string | null>(null);
   useIncomingInvite(setSyncInvite);
-  const currentApp = useRef(state); currentApp.current = state;
+  const currentApp = useRef(state);
   const syncPort = localPort(() => {
     if (!canSave || storageError) throw new Error("画师存档未能保存，请先在备份中处理");
     if (chatPort.current) return { app:currentApp.current, chat:chatPort.current.state() };
@@ -401,7 +415,7 @@ export default function App() {
   const [pendingBackup, setPendingBackup] = useState<AppState | null>(null),
     [backupUndo, setBackupUndo] = useState<AppState | null>(null);
   const [copyText, setCopyText] = useState(""),
-    [outputTab, setOutputTab] = useState<"combined" | "artists">("combined"),
+    [outputTab, setOutputTab] = useState<PromptTab>("combined"),
     [historyFavoriteOnly, setHistoryFavoriteOnly] = useState(false);
   const [exportFile, setExportFile] = useState<TextFile | null>(null),
     [exportStatus, setExportStatus] = useState(""),
@@ -434,13 +448,18 @@ export default function App() {
       t.toLowerCase().includes(search.trim().toLowerCase()),
     ),
   );
-  let out = { artists: "", quality: "", combined: "" },
-    outputError = "";
-  try {
-    out = outputs(rows, activePreset, s);
-  } catch (e) {
-    outputError = (e as Error).message;
-  }
+  const { computed, outputError } = currentOutput(state);
+  const editor = usePromptEditor({ ...computed, seed: state.result?.seed }, loaded.state, outputTab, !outputError);
+  const out = { ...computed, ...editor.edit };
+  const studio = useStudioState(out, state.history);
+  const savedState = useMemo(() => ({ ...state, edit: editor.edit, subject: editor.subject }),
+    [state, editor.edit, editor.subject]);
+  currentApp.current = savedState;
+  const restoreBackup = (backup: AppState) => {
+    const { computed: source } = currentOutput(backup);
+    editor.restore({ ...source, seed: backup.result?.seed }, backup.edit, backup.subject ?? "");
+    setState(backup);
+  };
   const stale =
     !!state.result &&
     (state.result.generatedConfig !== configKey(s) ||
@@ -448,14 +467,14 @@ export default function App() {
   useEffect(() => {
     if (!canSave) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(savedState));
       setStorageError("");
     } catch (e) {
       setStorageError(
         `无法保存到浏览器：${(e as Error).message}。当前更改仅保留在本次会话，请导出完整备份。`,
       );
     }
-  }, [state, canSave]);
+  }, [savedState, canSave]);
   useEffect(() => {
     if (!notice) return;
     const t = setTimeout(() => setNotice(""), 3500);
@@ -480,6 +499,7 @@ export default function App() {
     try {
       const seed = s.seed.trim() || newSeed(),
         next = fn(seed);
+      editor.restore({ ...outputs(next, activePreset, s), seed });
       setState((v) => withResult(v, next, seed));
       setActionError("");
       return next;
@@ -497,11 +517,15 @@ export default function App() {
   };
   const generateRoll = (reroll: boolean) => {
     if (imageJob.pending || outputError) return;
-    const next = reroll ? rollRows() : rows;
-    if (!next?.length) return;
+    const next = reroll ? rollRows() : undefined;
+    if (reroll && !next) return;
+    const current = next ? outputs(next, activePreset, s) :
+      outputTab === "artists" ? { artists: out.artists, combined: out.artists } : out;
+    const input = composeRollPrompt(editor.subject, current);
+    if (!input.prompt) return;
     setResultView("image");
     setTab("result");
-    void imageJob.run(composeRollPrompt(subject, outputs(next, activePreset, s)));
+    void imageJob.run(input);
   };
   const startColResize = (side: "left" | "right", startX: number) => {
     const initialLeft = leftWidth,
@@ -551,6 +575,7 @@ export default function App() {
     if (!state.result) return;
     try {
       const h = resultRecord(state, state.result, favorite);
+      if (editor.edit) h.edit = editor.edit;
       const history = prependHistory(state.history, h);
       if (history === state.history) throw new Error("50 条记录均为收藏，请先取消一条收藏以腾出位置");
       setState((v) => ({ ...v, history }));
@@ -915,7 +940,7 @@ export default function App() {
   const exportBackup = () =>
     download(
       "NAI5-完整备份.json",
-      JSON.stringify({ ...state, catalogSnapshot: builtin }, null, 2),
+      JSON.stringify({ ...savedState, catalogSnapshot: builtin }, null, 2),
       "application/json",
     );
   const readFile = async (file: File | undefined, backup: boolean) => {
@@ -984,6 +1009,7 @@ export default function App() {
   const error = actionError || outputError || feasible.error;
 
   return (
+    <ImageStudio.Provider value={studio}>
     <div className={chatOpen ? "workbench chat-open" : "workbench"}>
       <header className="topbar">
         <h1>NAI5 画师串</h1>
@@ -1664,9 +1690,7 @@ export default function App() {
           <div className="panel-heading">
             <h2>画师串</h2>
             <span className="prompt-meta">
-              {outputTab === "artists"
-                ? `仅画师 · ${out.artists.length} 字`
-                : `画师＋预设 · ${out.combined.length} 字`}
+              {outputTab === "subject" ? "主体提示词" : editor.edit ? "编辑稿" : outputTab === "artists" ? "仅画师" : "画师＋预设"} · {editor.value.length} 字
             </span>
           </div>
           <div className="prompt-toolbar">
@@ -1676,6 +1700,7 @@ export default function App() {
               options={[
                 ["artists", "画师串"],
                 ["combined", "画师＋预设"],
+                ["subject", "主体提示词"],
               ]}
               onChange={setOutputTab}
             />
@@ -1707,6 +1732,25 @@ export default function App() {
               )}
             </div>
           </div>
+          <div className="prompt-edit-tools">
+            <div role="group" aria-label="文本编辑">
+              <button className="icon-button" disabled={!editor.canUndo} onClick={() => editor.move(false)}
+                aria-label="撤销编辑" title="撤销编辑 (Ctrl+Z)"><Undo2 size={17}/></button>
+              <button className="icon-button" disabled={!editor.canRedo} onClick={() => editor.move(true)}
+                aria-label="重做编辑" title="重做编辑 (Ctrl+Y)"><Redo2 size={17}/></button>
+              {outputTab !== "subject" && <button className="icon-button" disabled={!editor.edit} onClick={editor.reset}
+                aria-label="还原抽取文本" title="还原抽取文本"><RotateCcw size={16}/></button>}
+            </div>
+            {outputTab === "subject" ?
+              <button className="text-button" onClick={() => copy(editor.subject)} disabled={!editor.subject}>复制主体</button>
+              : <PresetSelect manage choices={studio.savedPresets}
+                label="套用画师串预设" value="" empty="套用预设" onChange={id => {
+                  const choice = studio.choices.find(x => x.id === id);
+                  if (choice) editor.change(choice.text, false, "artists");
+                  else if (id === "new") setImageSettings(true);
+                }}/>}
+            {studio.settings.provider === "novelai" && <StudioGuidance/>}
+          </div>
           <div className="prompt-stage">
             <div
               ref={promptWrapRef}
@@ -1718,10 +1762,22 @@ export default function App() {
               }
             >
               <textarea
-                aria-label="提示词输出"
-                readOnly
-                value={out[outputTab]}
-                onFocus={(e) => e.target.select()}
+                key={outputTab}
+                aria-label={outputTab === "subject" ? "主体提示词" : "提示词输出"}
+                placeholder={outputTab === "subject" ? "描写主体、场景与光线。生图时，画师串在前，主体提示词在后。" : "在这里编辑或粘贴画师串"}
+                value={editor.value}
+                maxLength={outputTab === "subject" ? 10000 : 50000}
+                onChange={e => {
+                  const input = e.nativeEvent as InputEvent;
+                  editor.change(e.target.value, input.isComposing || input.inputType === "insertCompositionText" ||
+                    (input.inputType === "insertText" && input.data?.length === 1) || input.inputType?.startsWith("deleteContent"));
+                }}
+                onKeyDown={e => {
+                  const key = e.key.toLowerCase();
+                  if (e.nativeEvent.isComposing || !(e.ctrlKey || e.metaKey) || e.altKey || !["z", "y"].includes(key)) return;
+                  e.preventDefault();
+                  editor.move(key === "y" || e.shiftKey);
+                }}
                 spellCheck={false}
               />
             </div>
@@ -1740,11 +1796,6 @@ export default function App() {
               <span className="grip-dots" aria-hidden="true" />
             </div>
           </div>
-          <details className="studio-prompt">
-            <summary>主体提示词{subject.trim() ? " · 已填写" : ""}</summary>
-            <label>主体提示词<textarea aria-label="主体提示词" rows={2} maxLength={10000} value={subject} placeholder="例如：雨后街道上的白猫，低机位，柔和光线"
-              onChange={e => setSubject(e.target.value)}/></label>
-          </details>
           <div className="main-actions center-actions">
             <div className="seed-row">
               <span className="muted">
@@ -1778,7 +1829,8 @@ export default function App() {
           </div>
           <div className="studio-image-actions">
             <button className="image-primary studio-reroll-image" disabled={!!imageJob.pending || !feasible.plans.length || !!outputError} onClick={() => generateRoll(true)}>ROLL 并生成</button>
-            <button disabled={!!imageJob.pending || !out.artists || !!outputError} onClick={() => generateRoll(false)}>生成当前串</button>
+            <button disabled={!!imageJob.pending || !(editor.subject.trim() || (outputTab === "artists" ? out.artists : out.combined).trim()) || !!outputError}
+              title={outputTab === "artists" ? "当前画师串＋主体提示词" : "当前画师及预设＋主体提示词"} onClick={() => generateRoll(false)}>生成当前串</button>
             <button onClick={() => setImageSettings(true)}>生图设置</button>
           </div>
         </section>
@@ -2040,15 +2092,17 @@ export default function App() {
                     </button>
                     <button
                       className="history-restore"
-                      title={h.combinedText}
+                      title={h.edit?.combined ?? h.combinedText}
                       onClick={() => {
+                        editor.restore({ artists: h.artistText, combined: h.combinedText, seed: h.result.seed }, h.edit);
+                        setOutputTab("combined");
                         setState((v) => restoreHistory(v, h));
                         setActionError("");
                         setNotice("已原样恢复历史结果");
                       }}
                     >
                       <span>
-                        {h.result.rows.map((r) => r.artist.tag).join(" / ")}
+                        {h.edit ? "编辑稿 · " + h.edit.combined : h.result.rows.map((r) => r.artist.tag).join(" / ")}
                       </span>
                       <small>
                         {new Date(h.createdAt).toLocaleTimeString("zh-CN", {
@@ -2831,8 +2885,8 @@ export default function App() {
                     </p>
                     <button
                       onClick={() => {
-                        setBackupUndo(state);
-                        setState(pendingBackup);
+                        setBackupUndo(savedState);
+                        restoreBackup(pendingBackup);
                         setCanSave(true);
                         setPendingBackup(null);
                         setNotice("完整备份已恢复");
@@ -2845,7 +2899,7 @@ export default function App() {
                 {backupUndo && (
                   <button
                     onClick={() => {
-                      setState(backupUndo);
+                      restoreBackup(backupUndo);
                       setBackupUndo(null);
                       setNotice("已撤销本次恢复");
                     }}
@@ -3066,5 +3120,6 @@ export default function App() {
         </Modal>
       )}
     </div>
+    </ImageStudio.Provider>
   );
 }

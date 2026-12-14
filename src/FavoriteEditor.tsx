@@ -42,7 +42,7 @@ export function FavoriteEditor({
         if (!busy) onSave(note.trim(), image);
       }}
     >
-      <p className="favorite-artist-text">{entry.artistText}</p>
+      <p className="favorite-artist-text">{entry.edit?.combined ?? entry.artistText}</p>
       <label className="form-label">
         备注
         <textarea autoFocus aria-label="备注" className="preset-editor" rows={4} maxLength={MAX_FAVORITE_NOTE}

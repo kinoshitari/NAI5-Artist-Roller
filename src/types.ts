@@ -100,7 +100,9 @@ export interface Result {
   generatedConfig: string;
   dataVersion: string;
 }
+export type PromptEdit = { artists: string; combined: string };
 export interface HistoryEntry {
+  edit?: PromptEdit;
   id: string;
   createdAt: string;
   favorite: boolean;
@@ -117,6 +119,8 @@ export interface HistoryEntry {
   candidateIds: string[];
 }
 export interface AppState {
+  edit?: PromptEdit;
+  subject?: string;
   formatVersion: 1;
   settings: Settings;
   catalogSnapshot: Artist[];

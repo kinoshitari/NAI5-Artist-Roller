@@ -6,6 +6,7 @@ const choices: Record<SendMode, { name: string; hint: string }> = {
   followup: { name: "轻量追问", hint: "旧附件只带文件名，较早的助手回复取首尾。保留系统提示、本轮原文和本轮附件。" },
 };
 export const sendModeHint = (mode: SendMode) => choices[mode].hint;
+export const shortSendMode = (mode: SendMode) => choices[mode].name.slice(0, 2);
 export function SendModeSelect({ value, onChange, disabled }: {
   value: SendMode; onChange: (mode: SendMode) => void; disabled?: boolean;
 }) {

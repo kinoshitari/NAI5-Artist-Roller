@@ -37,9 +37,10 @@ import type { GenerationResult, ResponseLink } from "./providers";
 import { searchWithProviders } from "./search";
 import { AttachmentList } from "./AttachmentList";
 import { ImageIcon } from "lucide-react";
-import { PromptImageDialog } from "../imagegen/ChatImage";
+import { PromptImageDialog, type ChatPromptOptions } from "../imagegen/ChatImage";
 import { chatImageFile, type SavedImage } from "../imagegen/store";
-import { imageToolKey, promptLimit, withImageTool, type ImagePrompt } from "../imagegen/protocol";
+import { forbidsAutoImage, promptLimit, withImageTool, type ImageToolMode } from "../imagegen/protocol";
+import { useStudio } from "../imagegen/ImageStudio";
 import { AssistantReply } from "./AssistantReply";
 import { LiveReplyStatus, ReasoningSummary, ReplyReceipt } from "./ReplyStats";
 import { ModelPicker } from "./ModelPicker";
@@ -63,7 +64,7 @@ import {
 } from "./model-library";
 import { readContextTurns } from "./chat-context";
 import { withScreenImages } from "./image-transfer";
-import { SendModeSelect, sendModeHint } from "./SendModeSelect";
+import { SendModeSelect, sendModeHint, shortSendMode } from "./SendModeSelect";
 import { compressionNote, planContext } from "./context-policy";
 import { formatBytes, PreviousResponseLost, RequestSizeError } from "./transport";
 import { matchingResponse, responseCacheKey } from "./response-continuation";
@@ -153,10 +154,19 @@ export function ChatWorkspace({
   syncRef?: Ref<SyncChatHandle>;
 }) {
   const [loaded] = useState(loadChat);
-  const [imageTool, setImageTool] = useState(() => {
-    try { return localStorage.getItem(imageToolKey) === "on"; } catch { return false; }
-  });
-  const [promptImage, setPromptImage] = useState<{ text: string; scope: string; options?: Omit<ImagePrompt, "prompt"> }>();
+  const studio = useStudio();
+  const imageTool = studio.mode !== "off", autoImage = studio.mode === "auto";
+  const toolSystem = (base: string) => withImageTool(renderSystem(base, output), imageTool, autoImage,
+    studio.settings.provider === "novelai" ? studio.settings.novelai : undefined);
+  // A one-shot permission belongs only to the just-completed reply. It never enters
+  // the message tree, local storage, backups, or a streamed partial.
+  const freshImageReply = useRef<string | null>(null);
+  const claimImage = (id: string) => {
+    if (freshImageReply.current !== id || !autoImage) return false;
+    freshImageReply.current = null;
+    return true;
+  };
+  const [promptImage, setPromptImage] = useState<{ text: string; scope: string; options?: ChatPromptOptions }>();
   const [s, setState] = useState(loaded.state),
     current = useRef(s);
   const [storageError, setStorageError] = useState(loaded.error || ""),
@@ -218,6 +228,13 @@ export function ChatWorkspace({
   const updateDraft = (edit: (old: Draft) => Draft) =>
     setDrafts((d) => ({ ...d, [draftKey]: edit(d[draftKey] ?? emptyDraft) }));
   const setDraft = (text: string) => updateDraft((d) => ({ ...d, text }));
+  function chooseImageMode(mode: ImageToolMode) {
+    try {
+      studio.changeMode(mode);
+      setNotice(mode === "auto" ? "已开启自动生图，每次新回复最多一张，可能消耗额度。" :
+        mode === "on" ? "生图前由你手动确认" : "已关闭生图工具");
+    } catch { setNotice("未能保存生图模式，请检查本机存储。"); }
+  }
   const canSend =
     !entry.reading && !visionBlocked && (!!draft.trim() || !!draftFiles.length);
   const attachImage = async (image: SavedImage) => {
@@ -227,7 +244,7 @@ export function ChatWorkspace({
       composer.current?.focus();
     } catch (e) { setNotice((e as Error).message || "无法附加图片。"); }
   };
-  const useImagePrompt = (text: string, scope: string, options?: Omit<ImagePrompt, "prompt">) =>
+  const useImagePrompt = (text: string, scope: string, options?: ChatPromptOptions) =>
     setPromptImage({ text: text.trim().slice(0, promptLimit), scope, options });
   async function addFiles(inputs: File[]) {
     if (!inputs.length || saving.current || pendingReads.current.has(draftKey))
@@ -311,6 +328,11 @@ export function ChatWorkspace({
     }
   }, [s, savable, undo]);
   useEffect(() => () => ctrl.current?.abort(), []);
+  // Child cards claim the fresh reply during their first layout pass. Expire
+  // unclaimed permissions even when the answer contained only ordinary text.
+  useEffect(() => {
+    if (freshImageReply.current === active.activeLeafId) freshImageReply.current = null;
+  }, [active.id, active.activeLeafId, branch.id]);
   useEffect(() => {
     if (notice) {
       const t = setTimeout(() => setNotice(""), 3500);
@@ -477,7 +499,7 @@ export function ChatWorkspace({
       }
       stage = "model";
       setPhase("正在准备请求");
-      const system = withImageTool(renderSystem(work.system, output), imageTool);
+      const system = toolSystem(work.system);
       const mode = work.sendMode ?? "standard";
       const plan = planContext(provider, onlyCurrent ? [work.nodes[user.id]] : pathTo(work), system, mode);
       const scope = { provider, sessionId: work.id, branchId: work.activeBranchId, system, sendMode: mode, turns: plan.turns };
@@ -546,6 +568,8 @@ export function ChatWorkspace({
       if (continued)
         contextNote = [contextNote, "已续接上轮，本次仅传新增消息"].filter(Boolean).join(" · ");
       const assistantId = saveReply(false);
+      if (assistantId && autoImage && !result.incomplete && !forbidsAutoImage(user.text))
+        freshImageReply.current = assistantId;
       if (cacheKey && assistantId) {
         checkpoint.current = {
           ...scope,
@@ -880,6 +904,8 @@ export function ChatWorkspace({
           (n.role === "assistant" ? (
             <AssistantReply text={n.text} images={{
               scope: "chat:" + active.id + ":" + n.id, enabled: imageTool,
+              question: n.parentId ? active.nodes[n.parentId]?.text ?? "" : "",
+              claimAuto: () => claimImage(n.id),
               onAttach: image => void attachImage(image), openSettings: () => openSettings("image"),
               usePrompt: useImagePrompt,
             }}/>
@@ -1220,13 +1246,14 @@ export function ChatWorkspace({
               </div>
             )}
             <div className="chat-compose-tools">
-              <button type="button" className="chat-chip" aria-pressed={imageTool} disabled={busy}
-                title="允许助手在回复中建议生图，点击卡片后才生成"
-                onClick={() => {
-                  setImageTool(!imageTool);
-                  try { localStorage.setItem(imageToolKey, imageTool ? "off" : "on"); }
-                  catch { setNotice("生图工具开关仅在本次会话有效。"); }
-                }}><ImageIcon size={15}/>生图工具</button>
+              <div className="chat-image-tool">
+                <button type="button" className="chat-chip" aria-label="生图工具" aria-pressed={imageTool} disabled={busy}
+                  title={imageTool ? "关闭生图工具" : "开启生图工具，默认手动确认"}
+                  onClick={() => chooseImageMode(imageTool ? "off" : "on")}><ImageIcon size={15}/><span>生图<span className="tool-long">工具</span></span></button>
+                {imageTool && <button type="button" className="chat-chip auto-toggle" aria-label="自动生图" aria-pressed={autoImage}
+                  title="开启后，助手提交生图请求时自动生成一张，可能消耗额度" disabled={busy}
+                  onClick={() => chooseImageMode(autoImage ? "on" : "auto")}>自动</button>}
+              </div>
               <button
                 className="chat-chip"
                 onClick={() => {
@@ -1241,6 +1268,7 @@ export function ChatWorkspace({
               </button>
               <button
                 className="chat-chip"
+                aria-label="画师＋预设"
                 onClick={() => {
                   setDraft([draft, output.combined].filter(Boolean).join("\n"));
                   composer.current?.focus();
@@ -1249,9 +1277,9 @@ export function ChatWorkspace({
                 title="插入画师＋预设"
               >
                 <Clipboard size={14} />
-                画师＋预设
+                <span><span className="tool-long">画师</span>＋预设</span>
               </button>
-              <div className="chat-context-control">
+              <div className="chat-context-control" data-mode={shortSendMode(sendMode)}>
                 <button type="button" className="chat-chip" aria-label="上下文设置" title="上下文与压缩"
                   disabled={busy} onClick={() => openSettings("context")}><Layers size={15} /><span>上下文</span></button>
                 <SendModeSelect value={sendMode} disabled={busy} onChange={(mode) => {
@@ -1491,7 +1519,7 @@ export function ChatWorkspace({
           contextHistory={draft.trim() || draftFiles.length
             ? [...nodes, { role: "user", text: draft, attachments: draftFiles }]
             : nodes}
-          contextSystem={withImageTool(renderSystem(active.system, output), imageTool)}
+          contextSystem={toolSystem(active.system)}
           raw={loaded.raw}
           update={(f) => {
             clear();

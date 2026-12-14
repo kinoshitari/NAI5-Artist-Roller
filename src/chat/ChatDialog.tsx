@@ -8,12 +8,14 @@ export function ChatDialog({
   children,
   small = false,
   drawer = false,
+  className = "",
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   small?: boolean;
   drawer?: boolean;
+  className?: string;
 }) {
   const el = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -26,7 +28,8 @@ export function ChatDialog({
       className={
         "modal chat-dialog" +
         (small ? " chat-small" : "") +
-        (drawer ? " chat-drawer" : "")
+        (drawer ? " chat-drawer" : "") +
+        (className ? " " + className : "")
       }
       aria-label={title}
       ref={el}

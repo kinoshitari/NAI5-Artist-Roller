@@ -13,6 +13,7 @@ import {
   WrapText,
 } from "lucide-react";
 import { ChatImageCard, type ChatImages } from "../imagegen/ChatImage";
+import { closedImageBlock } from "../imagegen/protocol";
 import { copyTextToClipboard } from "../browser-io";
 
 function CodeBlock({ body, language, onImage }: { body: string; language: string; onImage?: () => void }) {
@@ -98,7 +99,7 @@ function CodeBlock({ body, language, onImage }: { body: string; language: string
   );
 }
 
-const imagesContext = createContext<ChatImages | undefined>(undefined);
+const imagesContext = createContext<(ChatImages & { source: string }) | undefined>(undefined);
 const components: Components = {
   pre({ children, node }) {
     const images = useContext(imagesContext);
@@ -116,8 +117,12 @@ const components: Components = {
     const language =
       /(?:^|\s)language-(\S+)/.exec(code.props.className ?? "")?.[1] || "text";
     const scope = images?.scope + ":code:" + (node?.position?.start.offset ?? 0);
-    if (images && language.toLowerCase() === "image-gen")
-      return <ChatImageCard key={scope} scope={scope} text={body} controls={images}/>;
+    if (images && language.toLowerCase() === "image-gen") {
+      const pos = node?.position;
+      const complete = !!pos && pos.start.column <= 4 && closedImageBlock(
+        images.source.slice((pos.start.offset ?? 0) - pos.start.column + 1, pos.end.offset));
+      return <ChatImageCard key={scope} scope={scope} text={body} controls={images} complete={complete}/>;
+    }
     return <CodeBlock body={body} language={language.toUpperCase()}
       onImage={images && body.trim() ? () => images.usePrompt(body, scope) : undefined}/>;
   },
@@ -151,7 +156,7 @@ export const AssistantReply = memo(function AssistantReply({
 }) {
   return (
     <div className="chat-message-text chat-markdown">
-      <imagesContext.Provider value={images}>
+      <imagesContext.Provider value={images && { ...images, source: text }}>
         <Markdown remarkPlugins={plugins} components={components} skipHtml>{text}</Markdown>
       </imagesContext.Provider>
     </div>
