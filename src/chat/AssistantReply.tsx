@@ -1,4 +1,4 @@
-import { Children, createContext, isValidElement, memo, useContext, useEffect, useState } from "react";
+import { Children, createContext, isValidElement, memo, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import Markdown from "react-markdown";
 import type { Components } from "react-markdown";
@@ -13,7 +13,7 @@ import {
   WrapText,
 } from "lucide-react";
 import { ChatImageCard, type ChatImages } from "../imagegen/ChatImage";
-import { closedImageBlock } from "../imagegen/protocol";
+import { closedImageBlock, manualCharacterRequest } from "../imagegen/protocol";
 import { copyTextToClipboard } from "../browser-io";
 
 function CodeBlock({ body, language, onImage }: { body: string; language: string; onImage?: () => void }) {
@@ -154,11 +154,15 @@ export const AssistantReply = memo(function AssistantReply({
   text: string;
   images?: ChatImages;
 }) {
+  const manual = useMemo(() => images?.enabled ? manualCharacterRequest(text, images.question) : undefined,
+    [text, images?.enabled, images?.question]);
   return (
     <div className="chat-message-text chat-markdown">
       <imagesContext.Provider value={images && { ...images, source: text }}>
         <Markdown remarkPlugins={plugins} components={components} skipHtml>{text}</Markdown>
       </imagesContext.Provider>
+      {images && manual && <ChatImageCard scope={images.scope + ":characters"} controls={images}
+        text={manual.text} complete={false} note={manual.note}/>}
     </div>
   );
 });

@@ -17,7 +17,7 @@ import {
   ListRestart,
 } from "lucide-react";
 import { ChatDialog } from "./ChatDialog";
-import { ContextSettings } from "./ContextSettings";
+import { ContextSettings, NumberField } from "./ContextSettings";
 import type { ContextMessage } from "./context-policy";
 import type {
   ChatState,
@@ -221,7 +221,7 @@ export function ChatSettingsModal({
   raw,
 }: Props) {
   const [tab, setTab] = useState(initial),
-    [templateId, setTemplate] = useState(s.templates[0]?.id || ""),
+    [templateId, setTemplate] = useState(s.sessions.find((x) => x.id === s.sessionId)?.promptTemplateId || s.defaultTemplateId || s.templates[0]?.id || ""),
     [presetIndex, setPresetIndex] = useState(0);
   const [status, setStatus] = useState(""),
     [newModelId, setNewModelId] = useState(""),
@@ -312,6 +312,10 @@ export function ChatSettingsModal({
       ...s,
       templates: s.templates.map((x) => (x.id === t?.id ? { ...x, ...v } : x)),
     }));
+  }
+  function chooseTemplate(id: string) {
+    setTemplate(id);
+    update((state) => ({ ...state, defaultTemplateId: id }));
   }
   const [presets] = useState(searchPresets);
   function addP(item: Provider) {
@@ -653,7 +657,7 @@ export function ChatSettingsModal({
                   </div>
                   {p.protocol === "openai-responses" && (
                     <div className="chat-response-options">
-                      <label className="chat-check" title="复用上一次完成的回复，向支持的服务只传新增消息">
+                      <label className="chat-check" title="开启后仅传回复 ID 和新增消息。服务不保留历史时请关闭。">
                         <input type="checkbox" disabled={!p.model}
                           checked={usesResponseContinuation(p)}
                           onChange={(e) => patchP(configureModel(p, { continueResponses: e.target.checked }))}
@@ -723,18 +727,7 @@ export function ChatSettingsModal({
                           ? "max_output_tokens 默认"
                           : "协议默认",
                     )}
-                    <Field label="上下文消息上限">
-                      <input
-                        type="number"
-                        min="1"
-                        value={p.context}
-                        onChange={(e) =>
-                          patchP({
-                            context: Math.max(1, Math.floor(+e.target.value)),
-                          })
-                        }
-                      />
-                    </Field>
+                    <NumberField label="上下文消息上限" value={p.context} set={context => patchP({ context })} />
                   </div>
                 </details>
                 <label className="chat-check">
@@ -768,6 +761,11 @@ export function ChatSettingsModal({
         )}
         {tab === "context" && (p ? (
           <ContextSettings key={p.id} provider={p} messages={contextHistory} system={contextSystem} update={patchP}
+            session={session} setDigest={digest => update(state => ({
+              ...state, sessions:state.sessions.map(x => x.id!==session.id ? x : {
+                ...x, branches:x.branches.map(b=>b.id===session.activeBranchId ? {...b,digest} : b),
+              }),
+            }))}
             mode={session.sendMode ?? "standard"} changeMode={(sendMode) =>
               update((state) => ({ ...state, sessions: state.sessions.map((x) => x.id === session.id ? { ...x, sendMode } : x) }))} />
         ) : (
@@ -1109,6 +1107,20 @@ export function ChatSettingsModal({
               发送时替换：
               {"{{artists}} 画师串 · {{preset}} 预设 · {{combined}} 完整输出"}
             </small>
+            <div className="chat-grid">
+              <label className="chat-check" title="先讨论目标和方案，确认后再执行高成本操作">
+                <input type="checkbox" checked={!!session.planMode}
+                  onChange={(e) => update((state) => ({ ...state,
+                    sessions: state.sessions.map((x) => x.id === session.id ? { ...x, planMode: e.target.checked } : x) }))}/>
+                Plan / 建议讨论模式
+              </label>
+              <label className="chat-check" title="要求可直接复制的提示词代码块和逐词中文对照">
+                <input type="checkbox" checked={session.promptFormat !== false}
+                  onChange={(e) => update((state) => ({ ...state,
+                    sessions: state.sessions.map((x) => x.id === session.id ? { ...x, promptFormat: e.target.checked } : x) }))}/>
+                强制提示词代码块＋中文对照
+              </label>
+            </div>
             <div className="chat-section-line chat-divider">
               <h3>提示词模板库</h3>
               <div className="chat-tools">
@@ -1128,6 +1140,7 @@ export function ChatSettingsModal({
                     update((s) => ({
                       ...s,
                       templates: [...s.templates, ...additions],
+                      defaultTemplateId: additions[0].id,
                     }));
                     setTemplate(additions[0].id);
                     setStatus(`已补充 ${additions.length} 套内置详尽预设`);
@@ -1151,7 +1164,7 @@ export function ChatSettingsModal({
               className="chat-full"
               aria-label="提示词模板"
               value={templateId}
-              onChange={(e) => setTemplate(e.target.value)}
+              onChange={(e) => chooseTemplate(e.target.value)}
             >
               {s.templates.map((x) => (
                 <option key={x.id} value={x.id}>
@@ -1176,7 +1189,7 @@ export function ChatSettingsModal({
                     update((s) => ({
                       ...s,
                       sessions: s.sessions.map((x) =>
-                        x.id === session.id ? { ...x, system: t.text } : x,
+                        x.id === session.id ? { ...x, system: t.text, promptTemplateId: t.id } : x,
                       ),
                     }));
                     setStatus("已应用到当前会话");
@@ -1186,11 +1199,12 @@ export function ChatSettingsModal({
                 </button>
                 <button
                   onClick={() => {
-                    const n = newSession(t.name, t.text);
+                    const n = newSession(t.name, t.text, t.id);
                     update((s) => ({
                       ...s,
                       sessions: [n, ...s.sessions],
                       sessionId: n.id,
+                      defaultTemplateId: t.id,
                     }));
                     onClose();
                   }}

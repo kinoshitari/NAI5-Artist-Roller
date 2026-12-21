@@ -56,11 +56,13 @@ button.generation-enlarge,.generation-history button { display:grid; place-items
   position:absolute; left:50%; top:50%; max-width:none; max-height:none; width:auto; height:auto;
   pointer-events:none; transform-origin:center; will-change:transform;
 }
-.viewer-bar { display:grid; grid-template-columns:1fr auto 1fr; gap:10px; align-items:center; padding:10px 16px; }
+.viewer-bar { display:grid; grid-template-columns:1fr auto 1fr; gap:10px; align-items:center; padding:10px 16px; position:relative; }
+.viewer-notice { position:absolute; bottom:100%; left:50%; transform:translateX(-50%); margin:0 0 10px; padding:7px 12px;
+  width:max-content; max-width:94%; font-size:13px; text-align:center; color:var(--text); background:var(--box); border:1px solid var(--row-line); pointer-events:none; }
 .viewer-size,.viewer-percent { font-variant-numeric:tabular-nums; }
 .viewer-size { font-size:13px; color:var(--dim); }
 .viewer-bar > div { display:flex; align-items:center; gap:4px; }
-.viewer-bar > :last-child { justify-self:end; }
+.viewer-download { justify-self:end; }
 .viewer-bar :is(button,a) { min-height:36px; justify-content:center; }
 .viewer-bar .viewer-percent { min-width:68px; }
 @media (max-width:960px), (pointer:coarse) {
@@ -75,6 +77,11 @@ button.generation-enlarge,.generation-history button { display:grid; place-items
   .viewer-size { display:none; }
   .viewer-bar { grid-template-columns:auto 1fr; gap:4px; padding:6px 10px; }
   .viewer-bar :is(button,a) { padding-inline:6px; }
+}
+@media (max-width:420px) {
+  .viewer-bar:has(.viewer-download button) { grid-template-columns:1fr; justify-items:center; }
+  .viewer-download { justify-self:center; }
+  .viewer-download button { min-width:100px; }
 }
 .image-settings,.image-prompt-dialog { display:grid; gap:16px; min-width:0; }
 .image-prompt-dialog { padding:14px; overflow:auto; }
@@ -119,9 +126,25 @@ button.generation-enlarge,.generation-history button { display:grid; place-items
 .chat-image-tool .auto-toggle[aria-pressed=true] { background:#907040; color:white; }
 .image-setting-test { display:grid; gap:8px; padding-top:13px; border-top:1px solid var(--row-line); }
 .chat-image-card { margin:14px 0; border:1px solid var(--row-line); background:var(--field); padding:12px; }
-.chat-image-card header { display:flex; align-items:center; gap:8px; }
+.chat-image-card header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .chat-image-card header button { margin-inline-start:auto; }
 .chat-image-card .chat-image-prompt { white-space:pre-wrap; overflow-wrap:anywhere; }
+.chat-characters { margin:8px 0 12px; border-block-end:1px solid var(--row-line); }
+.chat-characters > div { display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px; padding:8px 0;
+  border-block-start:1px solid var(--row-line); overflow-wrap:anywhere; white-space:pre-wrap; }
+.chat-characters span,.chat-characters small,.chat-image-card header small { color:var(--dim); }
+.chat-characters small { display:block; }
+.image-character-edit { display:grid; gap:8px; padding-block-start:10px; border-block-start:1px solid var(--row-line); }
+.image-character-edit input { width:100%; min-width:0; }
+.chat-image-card header + .chat-guidance { margin:8px 0 0; }
+.iteration-options,.iteration-note { display:flex; gap:6px 10px; flex-wrap:wrap; align-items:center; font-size:13px; overflow-wrap:anywhere; }
+.iteration-options { margin:8px 0 12px; color:var(--dim); }
+.iteration-options label { display:flex; align-items:center; gap:8px; }
+.iteration-options select { width:auto; }
+.iteration-options small { font-size:13px; max-width:42ch; }
+.iteration-note strong { color:var(--text); white-space:nowrap; }
+.iteration-note span { color:var(--dim); }
+.iteration-note { border-top:1px solid var(--row-line); padding-top:8px; }
 .chat-code-language > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .chat-code-bar { flex-wrap:wrap; }
 @media (max-width:960px) {
@@ -153,7 +176,7 @@ button.generation-enlarge,.generation-history button { display:grid; place-items
   .chat-compose-tools .search-chip { justify-content:center; }
   .chat-compose-tools .chat-context-control select { width:82px; padding-inline:4px 12px; }
 }
-@media (max-width:380px) {
+@media (max-width:410px) {
   .chat-compose-tools:has(.auto-toggle) .chat-context-control { position:relative; }
   .chat-compose-tools:has(.auto-toggle) .chat-context-control select { width:50px; color:transparent; background-position:right 2px center; }
   .chat-compose-tools:has(.auto-toggle) .chat-context-control::after {

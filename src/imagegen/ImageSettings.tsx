@@ -57,7 +57,21 @@ export function ImageSettingsPanel() {
         onChange={e => { setMode(e.target.value as ImageToolMode); change({}); }}>
         <option value="off">关闭工具</option><option value="on">手动确认</option><option value="auto">自动生图</option>
       </select></label>
-      {mode === "auto" && <small className="image-setting-wide">助手提交生图请求后自动生成，每次新回复最多一张，可能消耗额度。</small>}
+      <label className="image-setting-wide chat-check"><input type="checkbox" checked={settings.goalMode}
+        onChange={e=>change({goalMode:e.target.checked})}/> 启用 Goal 看图迭代模式</label>
+      {settings.goalMode && <div className="image-setting-wide iteration-options">
+        <label>最大迭代轮数<input aria-label="Goal 最大迭代轮数" type="number" min={1} max={6} value={settings.goalRounds}
+          onChange={e=>change({goalRounds:Math.max(1,Math.min(6,Math.floor(+e.target.value)||1))})}/></label>
+        <label>每轮最长思考（秒）<input aria-label="Goal 每轮最长思考秒数" type="number" min={30} max={1800} value={settings.goalTimeoutSec}
+          onChange={e=>change({goalTimeoutSec:Math.max(30,Math.min(1800,Math.floor(+e.target.value)||30))})}/></label>
+      </div>}
+      <label>聊天生图轮数<select aria-label="聊天生图轮数" value={settings.rounds}
+        onChange={e=>change({rounds:+e.target.value})}>
+        {[1,2,3,4,5,6].map(n=><option key={n} value={n}>{n===1 ? "单张" : "最多 "+n+" 轮"}</option>)}
+      </select></label>
+      <small className="image-setting-wide">{mode==="auto" ? "新回复会自动开始生成。" : ""}
+        {settings.rounds>1 ? "每轮会把上一张图和提示词发给当前视觉模型，调整正负提示词后再画。最多消耗 "+settings.rounds+" 次生图和 "+(settings.rounds-1)+" 次看图额度。" :
+          "单张不回传图片。选择多轮后，视觉模型会看图修改正负提示词，可能额外计费。"}</small>
       {provider === "novelai" && <GuidanceFields values={profile} change={patch}/>}
       <label className="image-setting-wide">负面提示词<textarea aria-label="负面提示词" rows={2} value={profile.negative} onChange={e => patch({ negative: e.target.value })}/></label>
     </div>

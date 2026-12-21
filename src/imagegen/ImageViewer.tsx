@@ -17,8 +17,8 @@ function gesture(points: Map<number, Point>) {
   };
 }
 
-export function ImageViewer({ url, download, close }: {
-  url: string; download: ReactNode; close: () => void;
+export function ImageViewer({ url, download, notice, close }: {
+  url: string; download: ReactNode; notice?: string; close: () => void;
 }) {
   const stage = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -119,7 +119,8 @@ export function ImageViewer({ url, download, close }: {
           <button aria-label="放大图片" title="放大" disabled={view.scale >= 8} onClick={() => transform(1.25)}><Plus size={18}/></button>
           <button aria-label="适应窗口" title="适应窗口" onClick={fitImage}><Maximize size={17}/></button>
         </div>
-        {download}
+        <div className="viewer-download">{download}</div>
+        {notice && <p className="viewer-notice" role="status">{notice}</p>}
       </div>
     </ChatDialog>, document.body,
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultCompression, planContext } from "../src/chat/context-policy";
+import { defaultCompression, historyReceipt, planContext } from "../src/chat/context-policy";
 import type { ContextMessage } from "../src/chat/context-policy";
 import { configureModel } from "../src/chat/model-library";
 import { newProvider } from "../src/chat/providers";
@@ -24,6 +24,15 @@ const policy = (changes: Partial<ContextCompression> = {}): Provider => ({
 });
 
 describe("发送上下文", () => {
+  it("区分本地发送、消息上限、服务端续接和历史附件降级", () => {
+    const full = planContext(provider, messages);
+    expect(historyReceipt(full, "standard", false)).toBe("已发送 2 条历史");
+    expect(historyReceipt(full, "standard", true)).toMatch(/仅传新增消息/);
+    const short = planContext({ ...provider, context:1 }, messages);
+    expect(historyReceipt(short, "standard", false)).toBe("未发送历史 · 2 条早期消息超出上限");
+    const textOnly = planContext(configureModel(provider,{vision:false}), messages);
+    expect(historyReceipt(textOnly,"standard",false)).toContain("1 个历史附件仅发文件名");
+  });
   it("旧设置和未达阈值沿用原文和附件，消息上限仍是硬边界", () => {
     const full = planContext(provider, messages);
     expect(full.turns[0]).toMatchObject({ content: text, files: [photo] });

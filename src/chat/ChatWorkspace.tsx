@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import {
   Archive,
   ArrowUp,
@@ -39,7 +39,7 @@ import { AttachmentList } from "./AttachmentList";
 import { ImageIcon } from "lucide-react";
 import { PromptImageDialog, type ChatPromptOptions } from "../imagegen/ChatImage";
 import { chatImageFile, type SavedImage } from "../imagegen/store";
-import { forbidsAutoImage, promptLimit, withImageTool, type ImageToolMode } from "../imagegen/protocol";
+import { forbidsAutoImage, keepImageCast, priorImageCast, promptLimit, withImageTool, type ImageToolMode } from "../imagegen/protocol";
 import { useStudio } from "../imagegen/ImageStudio";
 import { AssistantReply } from "./AssistantReply";
 import { LiveReplyStatus, ReasoningSummary, ReplyReceipt } from "./ReplyStats";
@@ -58,6 +58,7 @@ import {
   activeModel,
   addModels,
   configureModel,
+  usesResponseCacheKey,
   usesResponseContinuation,
   selectModel,
   usesFastTier,
@@ -65,9 +66,11 @@ import {
 import { readContextTurns } from "./chat-context";
 import { withScreenImages } from "./image-transfer";
 import { SendModeSelect, sendModeHint, shortSendMode } from "./SendModeSelect";
-import { compressionNote, planContext } from "./context-policy";
+import { capacity, historyReceipt, planContext } from "./context-policy";
+import { CapacityButton } from "./ContextSettings";
 import { formatBytes, PreviousResponseLost, RequestSizeError } from "./transport";
 import { matchingResponse, responseCacheKey } from "./response-continuation";
+import { sessionSystem } from "./session-features";
 import type { ResponseCheckpoint } from "./response-continuation";
 import { CHAT_KEY, loadChat } from "./storage";
 import {
@@ -156,10 +159,11 @@ export function ChatWorkspace({
   const [loaded] = useState(loadChat);
   const studio = useStudio();
   const imageTool = studio.mode !== "off", autoImage = studio.mode === "auto";
-  const toolSystem = (base: string) => withImageTool(renderSystem(base, output), imageTool, autoImage,
+  const toolSystem = (base: string) => withImageTool(sessionSystem(active, renderSystem(base, output)), imageTool, autoImage,
     studio.settings.provider === "novelai" ? studio.settings.novelai : undefined);
-  // A one-shot permission belongs only to the just-completed reply. It never enters
-  // the message tree, local storage, backups, or a streamed partial.
+  // A generation permission belongs only to the just-completed reply. One
+  // permission can launch a bounded visual iteration series; the permission
+  // itself never enters the message tree, local storage, backups, or a stream.
   const freshImageReply = useRef<string | null>(null);
   const claimImage = (id: string) => {
     if (freshImageReply.current !== id || !autoImage) return false;
@@ -213,12 +217,18 @@ export function ChatWorkspace({
     checkpoint.current = undefined;
   }, [canContinue, provider?.id, provider?.baseUrl, provider?.model, provider?.protocol,
     provider?.apiKey, provider?.headers, active.id, branch.id]);
-  const nodes = pathTo(active),
+  const nodes = useMemo(()=>pathTo(active),[active]),
     draftKey = active.id + ":" + branch.id,
     entry = drafts[draftKey] ?? emptyDraft,
     draft = entry.text,
     busy = !!phase;
   const draftFiles = entry.files.map((a) => a.file);
+  const previewSystem = toolSystem(active.system);
+  const previewHistory = useMemo(()=> draft.trim() || entry.files.length || nodes.at(-1)?.role !== "user"
+    ? [...nodes, { role:"user" as const, text:draft.trim(), attachments:entry.files.map(a=>a.file) }]
+    : nodes, [nodes,draft,entry.files]);
+  const usage = useMemo(()=>provider && planContext(provider,previewHistory,previewSystem,sendMode,branch.digest).after.tokens,
+    [provider,previewHistory,previewSystem,sendMode,branch.digest]);
   const supportsVision = !!provider && !!activeModel(provider)?.vision;
   const visionBlocked = !supportsVision && needsVision(draftFiles);
   const editVisionBlocked =
@@ -231,7 +241,7 @@ export function ChatWorkspace({
   function chooseImageMode(mode: ImageToolMode) {
     try {
       studio.changeMode(mode);
-      setNotice(mode === "auto" ? "已开启自动生图，每次新回复最多一张，可能消耗额度。" :
+      setNotice(mode === "auto" ? "已开启自动生图，每次新回复最多 " + studio.settings.rounds + " 张，可能消耗额度。" :
         mode === "on" ? "生图前由你手动确认" : "已关闭生图工具");
     } catch { setNotice("未能保存生图模式，请检查本机存储。"); }
   }
@@ -401,7 +411,8 @@ export function ChatWorkspace({
     setSettings(tab);
   };
   function addSession() {
-    const n = newSession("新会话", s.templates[0]?.text || "");
+    const preferred = s.templates.find((t) => t.id === s.defaultTemplateId) ?? s.templates[0];
+    const n = newSession("新会话", preferred?.text || s.templates[0]?.text || "", preferred?.id);
     clear();
     update((s) => ({ ...s, sessions: [n, ...s.sessions], sessionId: n.id }));
     setDrawer(false);
@@ -448,6 +459,7 @@ export function ChatWorkspace({
       usage: TokenUsage | undefined;
     let streaming = false, usedHistory = false;
     let contextNote: string | undefined;
+    let keepPreviousCast = false;
     let result: GenerationResult | undefined;
     const saveReply = (interrupted: boolean) => {
       if ((!partial && !summary) || started === null) return;
@@ -456,6 +468,7 @@ export function ChatWorkspace({
         : provider.model;
       const next = append(work, "assistant", partial, {
         model,
+        ...(keepPreviousCast && !interrupted && !result?.incomplete ? { keepPreviousCast:true } : {}),
         ...(summary ? { reasoningSummary: summary } : {}),
         ...(interrupted ? { interrupted: true } : {}),
         stats: {
@@ -501,18 +514,23 @@ export function ChatWorkspace({
       setPhase("正在准备请求");
       const system = toolSystem(work.system);
       const mode = work.sendMode ?? "standard";
-      const plan = planContext(provider, onlyCurrent ? [work.nodes[user.id]] : pathTo(work), system, mode);
+      const history = onlyCurrent ? [work.nodes[user.id]] : pathTo(work);
+      const digest = work.branches.find(b=>b.id===work.activeBranchId)?.digest;
+      const plan = planContext(provider, history, system, mode, onlyCurrent ? undefined : digest);
+      if (activeModel(provider)?.contextTokens && plan.after.tokens > capacity(provider))
+        throw new Error("已超出自设文本预算。点击上方容量，手动压缩或调高预算后重试。");
+      keepPreviousCast = imageTool && keepImageCast(user.text) && !forbidsAutoImage(user.text)
+        && !!priorImageCast(history, history.length - 2, plan.turns);
       const scope = { provider, sessionId: work.id, branchId: work.activeBranchId, system, sendMode: mode, turns: plan.turns };
       const saved = checkpoint.current;
       const previous = canContinue && !onlyCurrent
         ? matchingResponse(saved, scope, user.parentId)
         : undefined;
-      const cacheKey = canContinue ? responseCacheKey(scope, saved) : undefined;
+      const cacheKey = usesResponseCacheKey(provider) ? responseCacheKey(scope, saved) : undefined;
       usedHistory = plan.turns.length > 1;
-      const historyNote = onlyCurrent ? "仅使用本轮消息和附件" :
-        [mode === "followup" && "轻量追问", compressionNote(plan)].filter(Boolean).join(" · ");
       const send = async (link?: ResponseLink) => {
         const turns = await readContextTurns(provider, link?.previousId ? plan.turns.slice(-1) : plan.turns);
+        const historyNote = onlyCurrent ? "仅使用本轮消息和附件" : historyReceipt(plan, mode, !!link?.previousId);
         const scaled = mode === "scaled" ? await withScreenImages(turns, c.signal) : undefined;
         const imageNote = scaled?.count
           ? scaled.count + " 张适屏图 " + formatBytes(scaled.originalBytes) + " → " + formatBytes(scaled.sentBytes)
@@ -551,10 +569,8 @@ export function ChatWorkspace({
           },
         }, link);
       };
-      let continued = false;
       try {
         result = await send(cacheKey ? { cacheKey, previousId: previous?.responseId } : undefined);
-        continued = !!previous;
       } catch (error) {
         if (!previous || !(error instanceof PreviousResponseLost) || c.signal.aborted || partial || summary)
           throw error;
@@ -565,12 +581,10 @@ export function ChatWorkspace({
         result = await send({ cacheKey: previous.cacheKey });
       }
       if (c.signal.aborted) throw new DOMException("已停止", "AbortError");
-      if (continued)
-        contextNote = [contextNote, "已续接上轮，本次仅传新增消息"].filter(Boolean).join(" · ");
       const assistantId = saveReply(false);
       if (assistantId && autoImage && !result.incomplete && !forbidsAutoImage(user.text))
         freshImageReply.current = assistantId;
-      if (cacheKey && assistantId) {
+      if (canContinue && cacheKey && assistantId) {
         checkpoint.current = {
           ...scope,
           turns: [...plan.turns, { role: "assistant", content: partial, files: [] }],
@@ -618,6 +632,11 @@ export function ChatWorkspace({
     if (!provider?.model.trim()) {
       setErr("请先配置模型");
       openSettings("model");
+      return;
+    }
+    if (draft.trim() === "/compact" && !draftFiles.length) {
+      setDraft("");
+      openSettings("context");
       return;
     }
     clear();
@@ -688,8 +707,10 @@ export function ChatWorkspace({
         clear();
         update((s) => {
           let sessions = s.sessions.filter((x) => x.id !== active.id);
-          if (!sessions.length)
-            sessions = [newSession("新会话", s.templates[0]?.text || "")];
+          if (!sessions.length) {
+            const preferred = s.templates.find((t) => t.id === s.defaultTemplateId) ?? s.templates[0];
+            sessions = [newSession("新会话", preferred?.text || s.templates[0]?.text || "", preferred?.id)];
+          }
           return { ...s, sessions, sessionId: sessions[0].id };
         });
         setDrawer(false);
@@ -903,8 +924,9 @@ export function ChatWorkspace({
         {n.text &&
           (n.role === "assistant" ? (
             <AssistantReply text={n.text} images={{
-              scope: "chat:" + active.id + ":" + n.id, enabled: imageTool,
+              scope: "chat:" + active.id + ":" + n.id, enabled: imageTool, provider,
               question: n.parentId ? active.nodes[n.parentId]?.text ?? "" : "",
+              previousCast: n.keepPreviousCast ? priorImageCast(nodes, i - 2) : undefined,
               claimAuto: () => claimImage(n.id),
               onAttach: image => void attachImage(image), openSettings: () => openSettings("image"),
               usePrompt: useImagePrompt,
@@ -1036,6 +1058,8 @@ export function ChatWorkspace({
             </span>
           </div>
           <div className="chat-tools">
+            {provider && usage !== undefined && <CapacityButton tokens={usage} limit={capacity(provider)}
+              disabled={busy} open={()=>openSettings("context")}/>}
             <button
               className="chat-quick"
               disabled={busy}
@@ -1251,8 +1275,8 @@ export function ChatWorkspace({
                   title={imageTool ? "关闭生图工具" : "开启生图工具，默认手动确认"}
                   onClick={() => chooseImageMode(imageTool ? "off" : "on")}><ImageIcon size={15}/><span>生图<span className="tool-long">工具</span></span></button>
                 {imageTool && <button type="button" className="chat-chip auto-toggle" aria-label="自动生图" aria-pressed={autoImage}
-                  title="开启后，助手提交生图请求时自动生成一张，可能消耗额度" disabled={busy}
-                  onClick={() => chooseImageMode(autoImage ? "on" : "auto")}>自动</button>}
+                  title={"新回复自动生图，最多 " + studio.settings.rounds + " 张。轮数可在生图设置修改。"} disabled={busy}
+                  onClick={() => chooseImageMode(autoImage ? "on" : "auto")}>自动{autoImage && studio.settings.rounds>1 ? "×"+studio.settings.rounds : ""}</button>}
               </div>
               <button
                 className="chat-chip"
@@ -1510,16 +1534,14 @@ export function ChatWorkspace({
           {rail()}
         </ChatDialog>
       )}
-      {promptImage && <PromptImageDialog key={promptImage.scope} initial={promptImage.text} scope={promptImage.scope} options={promptImage.options}
+      {promptImage && <PromptImageDialog key={promptImage.scope} initial={promptImage.text} scope={promptImage.scope} options={promptImage.options} provider={provider}
         close={() => setPromptImage(undefined)} onAttach={image => void attachImage(image)}/>}
       {settings && (
         <ChatSettingsModal
           s={s}
           tab={settings}
-          contextHistory={draft.trim() || draftFiles.length
-            ? [...nodes, { role: "user", text: draft, attachments: draftFiles }]
-            : nodes}
-          contextSystem={toolSystem(active.system)}
+          contextHistory={previewHistory}
+          contextSystem={previewSystem}
           raw={loaded.raw}
           update={(f) => {
             clear();

@@ -223,6 +223,22 @@
 .chat-quick {
   height: 32px;
 }
+.chat-header .context-meter { font-size:13px; gap:5px; font-variant-numeric:tabular-nums; }
+.context-meter svg { color:#4bb297; }
+.context-meter[data-high=true] svg { color:#ed9659; }
+.context-usage { margin:12px 0; font-size:13px; font-variant-numeric:tabular-nums; }
+.context-usage > div, .compact-controls { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:6px; }
+.context-usage progress { display:block; width:100%; height:7px; margin:8px 0; border:none; appearance:none; }
+.context-usage progress::-webkit-progress-bar { background:var(--row-line); border-radius:4px; }
+.context-usage progress::-webkit-progress-value { background:#4bb297; border-radius:4px; }
+.context-fields { min-width:0; border:0; border-block:1px solid var(--row-line); padding:2px 0 9px; margin:0 0 12px; }
+.compact-controls { margin:14px 0 6px; }
+.compact-controls label { display:flex; gap:6px; align-items:center; font-size:14px; }
+.compact-controls select { width:auto; }
+.context-digest { margin-top:10px; font-size:14px; }
+.context-digest p { white-space:pre-wrap; overflow-wrap:anywhere; max-height:28dvh; overflow:auto; padding:8px; background:var(--field); }
+.chat-dialog .compact-status { font-size:13px; margin:4px 0 12px; overflow-wrap:anywhere; }
+.chat-settings-body .context-usage small,.chat-settings-body .context-fields small { font-size:13px; line-height:1.5; }
 .chat-mobile {
   display: none;
 }

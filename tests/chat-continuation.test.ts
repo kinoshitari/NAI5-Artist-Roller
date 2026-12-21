@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { configureModel, usesResponseContinuation } from "../src/chat/model-library";
+import { configureModel, usesResponseCacheKey, usesResponseContinuation } from "../src/chat/model-library";
 import { buildChatRequest, generate, newProvider } from "../src/chat/providers";
 import { matchingResponse, responseCacheKey } from "../src/chat/response-continuation";
 import type { ReplyScope, ResponseCheckpoint } from "../src/chat/response-continuation";
@@ -25,13 +25,17 @@ const saved: ResponseCheckpoint = {
 };
 afterEach(() => vi.unstubAllGlobals());
 
-it("本机 Magpie Codex 默认续接，其余服务按模型启用，不改变思考深度或默认费用", () => {
-  expect(usesResponseContinuation(provider)).toBe(true);
-  expect(usesResponseContinuation({ ...provider, baseUrl: "http://192.168.5.98:3425/v1/" })).toBe(true);
+it("Magpie 默认保留缓存提示并发送本地历史，只有显式勾选才用续接 ID", () => {
+  for (const p of [provider, { ...provider, baseUrl: "http://192.168.5.98:3425/v1/" }]) {
+    expect(usesResponseContinuation(p)).toBe(false);
+    expect(usesResponseCacheKey(p)).toBe(true);
+  }
+  expect(usesResponseCacheKey({ ...provider, baseUrl: "https://other.invalid/v1" })).toBe(false);
   expect(usesResponseContinuation({ ...provider, baseUrl: "https://other.invalid/v1" })).toBe(false);
   expect(usesResponseContinuation(configureModel(provider, { continueResponses: false }))).toBe(false);
   expect(buildChatRequest(provider, "", []).body).not.toHaveProperty("service_tier");
   const fast = configureModel(provider, { requestFast: true, continueResponses: true });
+  expect(usesResponseContinuation(fast)).toBe(true);
   const link = { previousId: "resp-a", cacheKey: "opaque" };
   expect(buildChatRequest(fast, "绘图", [{ role: "user", content: "继续" }], link).body)
     .toMatchObject({

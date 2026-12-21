@@ -103,6 +103,7 @@ export interface Turn {
   role: Role;
   content: string;
   attachments?: AttachmentData[];
+  contextPrepared?: boolean;
 }
 export interface ResponseLink {
   cacheKey: string;
@@ -203,7 +204,10 @@ export function buildChatRequest(
   const effort = p.reasoningEffort || "";
   const budget = effort ? thinkingBudget[effort] : undefined;
   const turns: { role: Role; parts: Part[] }[] = [];
-  for (const turn of contextWindow(p, history)) {
+  const source = history.some((turn) => turn.contextPrepared)
+    ? history
+    : contextWindow(p, history);
+  for (const turn of source) {
     const parts: Part[] = [];
     for (const a of turn.attachments ?? []) {
       if (a.file.kind === "text")

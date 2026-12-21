@@ -126,7 +126,7 @@ export function builtinTemplates(): Template[] {
 }
 export function initialChat(): ChatState {
   const templates = builtinTemplates();
-  const s = newSession("新会话", templates[0].text),
+  const s = newSession("新会话", templates[0].text, templates[0].id),
     p = newProvider(),
     searches = searchPresets().slice(0, -1);
   return {
@@ -144,6 +144,7 @@ export function initialChat(): ChatState {
     searchMode: "fallback",
     customQuery: false,
     query: "",
+    defaultTemplateId: templates[0].id,
   };
 }
 function check(ok: unknown): asserts ok {
@@ -170,6 +171,9 @@ function sessionValid(s: Session) {
   check(
     typeof s.system === "string" &&
       (s.sendMode === undefined || ["standard", "scaled", "followup"].includes(s.sendMode)) &&
+      (s.promptTemplateId === undefined || typeof s.promptTemplateId === "string") &&
+      (s.planMode === undefined || typeof s.planMode === "boolean") &&
+      (s.promptFormat === undefined || typeof s.promptFormat === "boolean") &&
       obj(s.nodes) &&
       Array.isArray(s.branches) &&
       s.branches.length > 0,
@@ -192,6 +196,8 @@ function sessionValid(s: Session) {
         (n.reasoningSummary === undefined ||
           (n.role === "assistant" && typeof n.reasoningSummary === "string")) &&
         (n.interrupted === undefined || typeof n.interrupted === "boolean") &&
+        (n.keepPreviousCast === undefined ||
+          (n.role === "assistant" && typeof n.keepPreviousCast === "boolean")) &&
         (n.stats === undefined ||
           (n.role === "assistant" && validReplyStats(n.stats))),
     );
@@ -227,6 +233,12 @@ function sessionValid(s: Session) {
       key = parent;
     }
     for (const key of seen) visited.add(key);
+    if (b.digest !== undefined) {
+      check(strings(b.digest, ["throughId","text"]) && b.digest.text.trim() && b.digest.text.length <= 24000);
+      let anchor = b.leafId;
+      while (anchor && anchor !== b.digest.throughId) anchor = s.nodes[anchor].parentId;
+      check(anchor && s.nodes[anchor].role === "assistant");
+    }
   }
   check(
     visited.size === Object.keys(s.nodes).length &&
@@ -290,6 +302,7 @@ function validateChat(s: any): ChatState {
                 validEffort(m.reasoningEffort) &&
                 (m.requestFast === undefined || typeof m.requestFast === "boolean") &&
                 (m.continueResponses === undefined || typeof m.continueResponses === "boolean") &&
+                (m.contextTokens === undefined || (Number.isSafeInteger(m.contextTokens) && m.contextTokens >= 1024)) &&
                 (m.requestReasoningSummary === undefined ||
                   typeof m.requestReasoningSummary === "boolean"),
             ) &&
@@ -332,6 +345,7 @@ function validateChat(s: any): ChatState {
       typeof s.customQuery === "boolean" &&
       typeof s.query === "string",
   );
+  check(s.defaultTemplateId === undefined || s.templates.some((t:any) => t.id === s.defaultTemplateId));
   return s;
 }
 export function importChat(raw: string): ChatState {

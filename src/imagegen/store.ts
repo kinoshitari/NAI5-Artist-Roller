@@ -3,6 +3,7 @@ import type { ImageParams, ImagePrompt } from "./protocol";
 
 export type SavedImage = {
   id: string; scope: string; created: number; blob: Blob; input: ImagePrompt; params: ImageParams;
+  iteration?: { round:number; total:number; note?:string };
 };
 
 function db() {
@@ -65,15 +66,43 @@ export async function chatImageFile(image: SavedImage) {
   return new File([copy], imageName({ ...image, blob: copy }), { type: copy.type });
 }
 
-const NativeImageSave = registerPlugin<{ save(options: { name: string; mime: string; data: string }): Promise<{ cancelled?: boolean }> }>("NativeImageSave");
+type ExportResult = { cancelled?: boolean; bytes?: number; gallery?: boolean };
+const NativeImageSave = registerPlugin<{
+  append(options: { id: string; offset: number; data: string }): Promise<void>;
+  save(options: { id: string; name: string; mime: string; size: number; document: boolean }): Promise<ExportResult>;
+  discard(options: { id: string }): Promise<void>;
+}>("NativeImageSave");
 export const hasNativeImageSave = () => Capacitor.isNativePlatform();
 
-export async function saveNativeImage(image: SavedImage) {
-  const data = await new Promise<string>((resolve, reject) => {
+function base64Part(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
     reader.onerror = reject;
-    reader.readAsDataURL(image.blob);
+    reader.readAsDataURL(blob);
   });
-  return NativeImageSave.save({ name: imageName(image), mime: image.blob.type, data });
+}
+
+export async function saveNativeImage(image: SavedImage, document = false) {
+  const id = crypto.randomUUID().replaceAll("-", "");
+  const { blob } = image;
+  const chunk = 192 * 1024;
+  try {
+    if (!blob.size || blob.size > 32 * 1024 * 1024) throw Object.assign(new Error("Invalid image size"), { code: "INVALID" });
+    for (let offset = 0; offset < blob.size; offset += chunk) {
+      const data = await base64Part(blob.slice(offset, offset + chunk));
+      await NativeImageSave.append({ id, offset, data });
+    }
+    const result = await NativeImageSave.save({ id, name: imageName(image), mime: blob.type, size: blob.size, document });
+    if (!result.cancelled && result.bytes !== blob.size) throw Object.assign(new Error("Incorrect byte count"), { code: "VERIFY" });
+    return result;
+  } catch (error) {
+    await NativeImageSave.discard({ id }).catch(() => {});
+    const code = (error as { code?: string })?.code;
+    throw new Error(code === "INVALID" ? "图片数据不完整或格式不受支持，未保存。"
+      : code === "BUSY" ? "请先完成上一次保存。"
+      : code === "GALLERY" ? "未能保存到相册。请检查剩余空间，或选择「另存为」。"
+      : code === "DOCUMENT" || code === "VERIFY" ? "未能验证保存的文件，请换一个本机目录重试。"
+      : "暂存图片失败，请检查剩余空间后重试。");
+  }
 }

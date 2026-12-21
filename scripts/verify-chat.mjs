@@ -240,7 +240,7 @@ try {
   await page.getByText(/正在输出 ·/).waitFor();
   assert.equal(calls.at(-1).stream_options.include_usage, true);
   assert(calls.at(-1).messages.at(-1).content.includes("本地检索样例"));
-  assert.equal(calls.at(-1).messages[0].content, "画师：" + inserted);
+  assert(calls.at(-1).messages[0].content.startsWith("画师：" + inserted));
   release();
   await page
     .locator("article.assistant .chat-message-text")

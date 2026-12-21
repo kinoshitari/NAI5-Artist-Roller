@@ -1,7 +1,7 @@
 import { uid } from "./types";
-import type { Session, Role, ChatNode, ChatAttachment } from "./types";
+import type { Session, Role, ChatNode, ChatAttachment, Branch } from "./types";
 
-export function newSession(name = "新会话", system = ""): Session {
+export function newSession(name = "新会话", system = "", promptTemplateId?: string): Session {
   const id = uid();
   return {
     id: uid(),
@@ -12,6 +12,7 @@ export function newSession(name = "新会话", system = ""): Session {
     branches: [{ id, name: "主线", leafId: null }],
     activeBranchId: id,
     activeLeafId: null,
+    ...(promptTemplateId ? { promptTemplateId } : {}),
   };
 }
 export function pathTo(s: Session, id = s.activeLeafId): ChatNode[] {
@@ -42,6 +43,7 @@ export function append(
       | "model"
       | "sources"
       | "interrupted"
+      | "keepPreviousCast"
       | "attachments"
       | "stats"
       | "reasoningSummary"
@@ -78,8 +80,14 @@ export function append(
     id,
   );
 }
+export function digestAt(s: Session, at: string | null) {
+  const digest = s.branches.find(b => b.id === s.activeBranchId)?.digest;
+  return digest && pathTo(s, at).some(n => n.id === digest.throughId) ? digest : undefined;
+}
 export function fork(s: Session, at: string | null, name: string): Session {
-  const branch = { id: uid(), name: name.trim() || "新分支", leafId: at };
+  const branch: Branch = { id: uid(), name: name.trim() || "新分支", leafId: at };
+  const digest = digestAt(s, at);
+  if (digest) branch.digest = digest;
   return {
     ...s,
     branches: [...s.branches, branch],
@@ -123,7 +131,9 @@ function prune(s: Session): Session {
 export function rollback(s: Session, at: string | null): Session {
   if (at !== null && !pathTo(s).some((n) => n.id === at))
     throw new Error("目标不在当前分支");
-  return prune(point(s, at));
+  const next = point(s, at);
+  if (!digestAt(s, at)) delete next.branches.find(b => b.id === next.activeBranchId)!.digest;
+  return prune(next);
 }
 export function deleteBranch(s: Session): Session {
   if (s.branches.length < 2) return s;

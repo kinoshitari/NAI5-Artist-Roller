@@ -23,6 +23,12 @@ export function usesFastTier(p: Provider) {
 }
 
 export function usesResponseContinuation(p: Provider) {
+  // An intermediary can accept previous_response_id but silently ignore it.
+  // Replacing actual messages must be an explicit choice for this model.
+  return p.protocol === "openai-responses" && activeModel(p)?.continueResponses === true;
+}
+
+export function usesResponseCacheKey(p: Provider) {
   if (p.protocol !== "openai-responses") return false;
   const configured = activeModel(p)?.continueResponses;
   if (configured !== undefined) return configured;

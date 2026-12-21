@@ -66,13 +66,14 @@ function mergeSession(local: Session, other: Session): Session {
   for (const b of other.branches) {
     const own = branches.get(b.id);
     if (!own || ancestor(own.leafId, b.leafId)) {
-      branches.set(b.id, own ? { ...own, leafId: b.leafId } : b);
+      branches.set(b.id, own ? { ...own, leafId: b.leafId, digest: b.digest ?? own.digest } : b);
     } else if (!ancestor(b.leafId, own.leafId)) {
       // Both devices continued the same branch while apart. Use the same stable fork ID on both.
       const [first, second] = [own.leafId!, b.leafId!].sort();
       const id = "fork-sync:" + second;
-      branches.set(b.id, { ...own, leafId: first });
-      if (!branches.has(id)) branches.set(id, { id, name: own.name + " · 同步分支", leafId: second });
+      const left = own.leafId === first ? own : b, right = own.leafId === second ? own : b;
+      branches.set(b.id, { ...left, name:own.name });
+      if (!branches.has(id)) branches.set(id, { ...right, id, name: own.name + " · 同步分支" });
       if (activeId === b.id && own.leafId === second) activeId = id;
     }
   }

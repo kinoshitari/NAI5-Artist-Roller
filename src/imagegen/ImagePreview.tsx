@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Download, ImageIcon, RotateCw, Trash2 } from "lucide-react";
 import { ImageViewer } from "./ImageViewer";
 import { imageName, hasNativeImageSave, saveNativeImage, type SavedImage } from "./store";
@@ -23,23 +23,44 @@ function Thumbnail({ image, current, choose }: { image: SavedImage; current: boo
   </button>;
 }
 
-export function ImagePreview({ job, onAttach, openSettings, compact = false }: {
+export function ImagePreview({ job, onAttach, openSettings, compact = false, refine }: {
+  refine?: ReactNode;
   job: ImageJob; onAttach?: (image: SavedImage) => void; openSettings?: () => void; compact?: boolean;
 }) {
   const { image, items, pending, error, last, run, redraw, remove, stop, pick, more } = job;
   const url = useBlobUrl(image?.blob);
   const [zoom, setZoom] = useState(false);
   const [drop, confirmDrop] = useState(false);
-  const [notice, setNotice] = useState("");
-  useEffect(() => { confirmDrop(false); setNotice(""); }, [image?.id]);
+  const [saving, setSaving] = useState(false);
+  const [receipt, setReceipt] = useState<{ id: string; text: string; success?: boolean }>();
+  const notice = receipt?.id === image?.id ? receipt?.text : undefined;
+  useEffect(() => { confirmDrop(false); }, [image?.id]);
+  useEffect(() => {
+    if (!receipt?.success) return;
+    const timer = setTimeout(() => setReceipt(undefined), 3500);
+    return () => clearTimeout(timer);
+  }, [receipt]);
+  async function save(original: SavedImage, document: boolean) {
+    if (saving) return;
+    setSaving(true);
+    setReceipt(undefined);
+    try {
+      const result = await saveNativeImage(original, document);
+      if (!result.cancelled) setReceipt({ id: original.id, success: true,
+        text: result.gallery ? "已保存到相册 · Pictures/NAI5" : "原图已保存" });
+    } catch (e) {
+      setReceipt({ id: original.id, text: (e as Error).message });
+    } finally { setSaving(false); }
+  }
   const download = image && url && (hasNativeImageSave()
-    ? <button onClick={async () => {
-      try { if (!(await saveNativeImage(image)).cancelled) setNotice("图片已保存"); }
-      catch { setNotice("无法保存图片，请重试。"); }
-    }}><Download size={15}/> 下载</button>
+    ? <>
+      <button disabled={saving} onClick={() => void save(image, false)}><Download size={15}/> {saving ? "保存中" : "下载"}</button>
+      <button disabled={saving} onClick={() => void save(image, true)}>另存为</button>
+    </>
     : <a className="image-download" href={url} download={imageName(image)}><Download size={15}/> 下载</a>);
   return <div className={"generation-preview" + (compact ? " compact" : "")}>
-    {pending && <div className="generation-status"><p role="status"><span className="generation-spinner"/> 正在生成图片…</p><button onClick={stop}>停止等待</button></div>}
+    {pending && <div className="generation-status"><p role="status"><span className="generation-spinner"/> {job.stage}</p><button onClick={stop}>{job.stage.includes(" / ") ? "停止迭代" : "停止等待"}</button></div>}
+    {job.finish && <small role="status">{job.finish}</small>}
     {pending?.artists && <p className="generation-artists">{pending.artists}</p>}
     {error && <div className="generation-error"><p role="alert">{error}</p>
       <div className="generation-actions">
@@ -48,10 +69,13 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false }: {
       </div>
     </div>}
     {image && url && <div className="generation-image">
+      {image.iteration && <div className="iteration-note"><strong>第 {image.iteration.round} / {image.iteration.total} 轮</strong>
+        {image.iteration.note && <span>{image.iteration.note}</span>}</div>}
       <button className="generation-enlarge" aria-label="放大生成图片" onClick={() => setZoom(true)}><img src={url} alt="生成图片"/></button>
       {image.input.artists && <p className="generation-artists" title={image.input.artists}>{image.input.artists}</p>}
       <div className="generation-actions">
         {download}
+        {refine}
         <button disabled={!!pending} onClick={() => void redraw(image)}><RotateCw size={15}/> 重绘</button>
         {onAttach && <button onClick={() => onAttach(image)}>作为图片附件</button>}
         <button aria-label="删除生成图片" disabled={!!pending} onClick={() => confirmDrop(true)}><Trash2 size={15}/></button>
@@ -64,12 +88,13 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false }: {
       {notice && <p role="status">{notice}</p>}
       <details className="generation-info"><summary>提示词与生成参数</summary>
         <p>{image.input.prompt}</p>
+        {image.input.characters?.map((c,i) => <p key={i}>角色 {i+1}：{c.prompt}{c.negative && <>（排除：{c.negative}）</>}</p>)}
         <small>{image.params.provider === "openai" ? "OpenAI 兼容" : "NovelAI"} · {image.params.model} · {image.params.size}
           {image.params.steps !== undefined && (" · " + image.params.steps + " 步 · 提示词引导值 " + image.params.cfg +
             (image.params.cfgRescale !== undefined ? " · 缩放引导值 " + image.params.cfgRescale : "") + " · 种子 " + image.params.seed)}</small>
         {image.params.negative && <p>负面提示词：{image.params.negative}</p>}
       </details>
-      {zoom && <ImageViewer key={image.id} url={url} download={download} close={() => setZoom(false)}/>}
+      {zoom && <ImageViewer key={image.id} url={url} download={download} notice={notice} close={() => setZoom(false)}/>}
     </div>}
     {items.length > 1 && <div className="generation-history" aria-label="最近生成记录">
       {items.map(x => <Thumbnail key={x.id} image={x} current={x.id === image?.id} choose={() => { pick(x.id); setZoom(false); }}/>)}

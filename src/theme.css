@@ -175,6 +175,6 @@ html[data-theme] ::-webkit-scrollbar-thumb { border:2px solid var(--canvas); bac
 @media(prefers-reduced-motion:reduce) {
   html[data-theme] :is(button,.file-button,.image-download) { transition:none; }
 }
-@media (max-width:380px) {
+@media (max-width:410px) {
   html[data-theme] .chat-compose-tools:has(.auto-toggle) .chat-context-control select { width:50px; color:transparent; }
 }

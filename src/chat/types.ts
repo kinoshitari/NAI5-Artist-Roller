@@ -47,12 +47,19 @@ export interface ChatNode {
   sources?: Source[];
   attachments?: ChatAttachment[];
   interrupted?: boolean;
+  /** The preceding assistant turn was in scope when the user requested the same cast. */
+  keepPreviousCast?: boolean;
   stats?: ReplyStats;
 }
 export interface Branch {
   id: string;
   name: string;
   leafId: string | null;
+  digest?: ContextDigest;
+}
+export interface ContextDigest {
+  throughId: string;
+  text: string;
 }
 export interface Session {
   id: string;
@@ -63,6 +70,9 @@ export interface Session {
   branches: Branch[];
   activeBranchId: string;
   activeLeafId: string | null;
+  promptTemplateId?: string;
+  planMode?: boolean;
+  promptFormat?: boolean;
 }
 export type Protocol = "openai" | "openai-responses" | "anthropic" | "gemini";
 export type ReasoningEffort =
@@ -80,6 +90,7 @@ export interface ChatModel {
   requestReasoningSummary?: boolean;
   requestFast?: boolean;
   continueResponses?: boolean;
+  contextTokens?: number;
 }
 export interface ContextCompression {
   enabled: boolean;
@@ -142,6 +153,7 @@ export interface ChatState {
   searchMode?: SearchMode;
   customQuery: boolean;
   query: string;
+  defaultTemplateId?: string;
 }
 export interface RollerOutput {
   artists: string;

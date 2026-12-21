@@ -9,7 +9,7 @@ export async function readContextTurns(provider: Provider, turns: PlannedTurn[])
   if (!activeModel(provider)?.vision && needsVision(turns.at(-1)?.files ?? []))
     throw new Error(visionHint);
   return Promise.all(turns.map(async ({ role, content, files }) => ({
-    role, content, attachments: await readAttachments(files),
+    role, content, contextPrepared: true, attachments: await readAttachments(files),
   })));
 }
 

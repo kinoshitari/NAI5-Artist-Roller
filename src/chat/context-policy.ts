@@ -1,7 +1,7 @@
 import { activeModel } from "./model-library";
 import { contextWindow } from "./providers";
 import { withSources } from "./search";
-import type { ChatAttachment, ChatNode, ContextCompression, Provider, Role, SendMode } from "./types";
+import type { ChatAttachment, ChatNode, ContextCompression, ContextDigest, Provider, Role, SendMode } from "./types";
 
 export const defaultCompression: ContextCompression = {
   enabled: false, thresholdTokens: 16_000, thresholdMiB: 8, keepRecent: 4,
@@ -9,7 +9,9 @@ export const defaultCompression: ContextCompression = {
 const MiB = 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-export type ContextMessage = Pick<ChatNode, "role" | "text" | "sources" | "attachments" | "reasoningSummary">;
+export type ContextMessage = Pick<ChatNode, "role" | "text" | "sources" | "attachments" | "reasoningSummary"> & { id?: string };
+export const capacity = (p: Provider) => activeModel(p)?.contextTokens ?? 128_000;
+export const estimateTokens = (text: string) => Math.ceil(encoder.encode(text).length / 3);
 export interface PlannedTurn {
   role: Role;
   content: string;
@@ -49,24 +51,35 @@ function excerpt(text: string, budget: number) {
   return decoder.decode(data.subarray(0, head)) + marker + decoder.decode(data.subarray(tail));
 }
 
-export function planContext(provider: Provider, history: ContextMessage[], system = "", mode: SendMode = "standard") {
+export function planContext(provider: Provider, history: ContextMessage[], system = "", mode: SendMode = "standard", digest?: ContextDigest) {
   const vision = activeModel(provider)?.vision;
-  const nodes = contextWindow(provider, history.filter(
+  const anchor = digest && provider.context > 1 ? history.findIndex(n => n.id === digest.throughId) : -1;
+  const summarized = anchor >= 0 && anchor < history.length - 1 ? anchor + 1 : 0;
+  const eligible = history.slice(summarized).filter(
     (node) => !(node.role === "assistant" && !node.text && node.reasoningSummary),
-  ));
+  );
+  const nodes = contextWindow(summarized ? {...provider,context:provider.context-1} : provider, eligible);
+  const omitted = eligible.length - nodes.length;
+  let nameOnly = 0;
   const texts = nodes.map((node) => withSources(node.text, node.sources));
   const turns = nodes.map((node, index): PlannedTurn => {
     const all = node.attachments ?? [];
     const files = !vision && index < nodes.length - 1 ? all.filter((file) => file.kind === "text") : all;
     let content = texts[index];
     if (files.length < all.length) {
+      nameOnly += all.length - files.length;
       const names = all.filter((file) => file.kind !== "text").map((file) => file.name);
       content += "\n[此模型仅可见历史附件名称：" + names.join("、") + "]";
     }
     return { role: node.role, content, files };
   });
-  const before = estimate(turns, system);
-  const full = { turns, before, after: before, excerpts: 0, filesOmitted: 0 };
+  // A digest is historical data, never a system instruction. Reserve a slot so
+  // the protocol's final contextWindow cannot silently drop it on long chats.
+  const prefix: PlannedTurn[] = summarized && digest ? [{role:"user",files:[],
+    content:"【此前对话摘要，仅作背景；以之后的用户消息为准】\n" + digest.text}] : [];
+  const allTurns = [...prefix,...turns];
+  const before = estimate(allTurns, system);
+  const full = { turns:allTurns, before, after:before, excerpts:0, filesOmitted:nameOnly, omitted, summarized };
   const rules = provider.contextCompression;
   const compress = rules?.enabled &&
     (before.tokens >= rules.thresholdTokens || before.bytes >= rules.thresholdMiB * MiB);
@@ -76,7 +89,7 @@ export function planContext(provider: Provider, history: ContextMessage[], syste
   const budget = compress ? Math.min(rules.thresholdTokens * 3, rules.thresholdMiB * MiB) : 0;
   const perExcerpt = Math.max(64, Math.min(1200, Math.floor(budget / (4 * Math.max(1, older)))));
   const lastAssistant = turns.map((turn) => turn.role).lastIndexOf("assistant");
-  let excerpts = 0, filesOmitted = 0;
+  let excerpts = 0, filesOmitted = nameOnly;
   const compact = turns.map((turn, index) => {
     if (index === turns.length - 1) return turn;
     // Layer the session choice on top of the user's existing context limits.
@@ -92,13 +105,25 @@ export function planContext(provider: Provider, history: ContextMessage[], syste
     return { role: turn.role, content, files: [] };
   });
   if (!excerpts && !filesOmitted) return full;
-  const after = estimate(compact, system);
-  return { turns: compact, before, after, excerpts, filesOmitted };
+  const final = [...prefix,...compact];
+  return { turns:final, before, after:estimate(final,system), excerpts, filesOmitted, omitted, summarized };
 }
 
 export function compressionNote(plan: ReturnType<typeof planContext>): string {
   return [
+    plan.summarized ? "摘要覆盖 " + plan.summarized + " 条消息" : "",
+    plan.omitted ? plan.omitted + " 条早期消息超出上限" : "",
     plan.excerpts ? plan.excerpts + " 条旧消息用了摘录" : "",
     plan.filesOmitted ? plan.filesOmitted + " 个历史附件仅发文件名" : "",
+  ].filter(Boolean).join(" · ");
+}
+
+export function historyReceipt(plan: ReturnType<typeof planContext>, mode: SendMode, linked: boolean) {
+  if (linked) return "已请求续接上轮，仅传新增消息";
+  const count = plan.turns.length - 1 - Number(plan.summarized > 0);
+  return [
+    count > 0 ? "已发送 " + count + " 条历史" : plan.omitted && !plan.summarized ? "未发送历史" : "",
+    mode === "followup" && "轻量追问",
+    compressionNote(plan),
   ].filter(Boolean).join(" · ");
 }

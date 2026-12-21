@@ -15,6 +15,14 @@ import { importChat, exportChat, initialChat } from "../src/chat/storage";
 const conversation = () =>
   append(append(newSession(), "user", "Q"), "assistant", "A");
 describe("会话与命名分支", () => {
+  it("新会话沿用聊天设置中的默认提示词模板", () => {
+    const state = initialChat();
+    const chosen = state.templates[2];
+    state.defaultTemplateId = chosen.id;
+    const next = newSession(chosen.name, chosen.text, chosen.id);
+    expect(next.system).toBe(chosen.text);
+    expect(next.promptTemplateId).toBe(chosen.id);
+  });
   it("在共享用户节点生成新版本，按命名分支或兄弟节点切换", () => {
     const a = conversation(),
       q = pathTo(a)[0].id,

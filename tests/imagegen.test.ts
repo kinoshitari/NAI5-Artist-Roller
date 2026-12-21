@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { zipSync } from "fflate";
 import { composeRollPrompt, defaults, generateImage, imageRequest, novelZip, readImagePrompt, withImageTool } from "../src/imagegen/protocol";
 import { readTheme } from "../src/theme";
-import { chatImagePrompt, closedImageBlock, forbidsAutoImage, loadImageSettings, withArtistPreset } from "../src/imagegen/protocol";
+import { chatImagePrompt, closedImageBlock, forbidsAutoImage, keepImageCast, loadImageSettings, manualCharacterRequest, priorImageCast, withArtistPreset } from "../src/imagegen/protocol";
 
 const png = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2bkAAAAASUVORK5CYII=", "base64"));
 const fixture = vi.hoisted(() => ({ native: false, request: vi.fn() }));
@@ -139,4 +139,69 @@ it("自动生图只接受闭合且标记正确的代码块", () => {
   expect(closedImageBlock("```image-gen\r\nnight\r\n```")).toBe(true);
   for (const s of ["~~~text\nnight\n~~~","~~~image-gen\nnight","~~~~image-gen\nnight\n~~~","~~~image-gen\nnight\n```"])
     expect(closedImageBlock(s)).toBe(false);
+});
+
+it("同框角色只生成一张，按顺序保留正负提示词，预设只放在主画面开头", () => {
+  const input = withArtistPreset(readImagePrompt(JSON.stringify({
+    base_prompt:"street, two people", negative_prompt:"blur",
+    character_prompts:["left, red scarf",{prompt:"right, blue scarf",uc:"glasses",apiKey:"ignored"}],
+  })), "a", [{id:"a", name:"ink", text:"ink"}]);
+  for (const model of ["nai-diffusion-4-5-full","nai-diffusion-5-full"]) {
+    const settings = {...defaults, provider:"novelai" as const, novelai:{...defaults.novelai,model}};
+    const {wire} = imageRequest(settings, input, 7);
+    expect(wire.body).toMatchObject({
+      input:"ink, street, two people", parameters:{n_samples:1,
+        v4_prompt:{caption:{base_caption:"ink, street, two people",
+          char_captions:[{char_caption:"left, red scarf"},{char_caption:"right, blue scarf"}]}},
+        v4_negative_prompt:{caption:{base_caption:"blur",
+          char_captions:[{char_caption:""},{char_caption:"glasses"}]}},
+      },
+    });
+    expect(JSON.stringify(wire)).not.toContain("ignored");
+    expect(readImagePrompt(JSON.stringify(wire.body))).toMatchObject({
+      prompt:input.prompt, characters:input.characters, negative:"blur",
+    });
+  }
+  const combined = "ink, street, two people\nCharacter 1: left, red scarf\nCharacter 2: right, blue scarf (avoid: glasses)";
+  expect(imageRequest(defaults,input).wire.body).toMatchObject({prompt:combined + "\n\nAvoid: blur", n:1});
+  const legacy = {...defaults, provider:"novelai" as const, novelai:{...defaults.novelai,model:"nai-diffusion-3"}};
+  expect(imageRequest(legacy,input).wire.body).toMatchObject({input:combined});
+});
+
+it("角色字段错误时指出对应角色；总长度限制也包含每个角色", () => {
+  expect(() => readImagePrompt('{"prompt":"pair","characters":["A",{}]}')).toThrow(/角色 2/);
+  expect(() => readImagePrompt('{"prompt":"pair","characters":"wrong"}')).toThrow(/characters/);
+  expect(() => imageRequest(defaults,{prompt:"pair",characters:[{prompt:"A",negative:"x".repeat(12000)}]})).toThrow(/12,000/);
+  expect(readImagePrompt('{"characters":["violinist","pianist"]}')).toMatchObject({prompt:"2 characters"});
+});
+
+it("续画只继承当前分支有效上下文内的完整角色，换人、截断或中断不能沿用", () => {
+  expect(keepImageCast("角色保持不变，只换背景")).toBe(true);
+  expect(keepImageCast("换人，改成单人图")).toBe(false);
+  const source = {role:"assistant",text:'~~~image-gen\n{"prompt":"pair","characters":["A","B"]}\n~~~'};
+  const question = {role:"user",text:"只换背景"};
+  const history = [source,question];
+  const sent = history.map(t=>({role:t.role,content:t.text}));
+  expect(priorImageCast(history,0,sent)).toEqual([{prompt:"A"},{prompt:"B"}]);
+  expect(priorImageCast(history,0,sent.slice(1))).toBeUndefined();
+  expect(priorImageCast(history,0,[{...sent[0],content:"〔中间略〕"},sent[1]])).toBeUndefined();
+  expect(priorImageCast([{...source,interrupted:true}],0)).toBeUndefined();
+  expect(priorImageCast([{...source,text:source.text.slice(0,-3)}],0)).toBeUndefined();
+});
+
+it("分段、JSON 和助手漏标的多角色请求可手动确认，不重复补卡或把讨论当成生成", () => {
+  const question = "请画一张双人合照";
+  const text = "### Base Prompt\n\nbridge, snow\n\n**角色 A**：red scarf\n【角色 B】blue scarf\n负面提示词：blur";
+  const recovered = manualCharacterRequest(text, question);
+  expect(readImagePrompt(recovered!.text)).toEqual({prompt:"bridge, snow",negative:"blur",
+    characters:[{prompt:"red scarf"},{prompt:"blue scarf"}]});
+  expect(readImagePrompt("角色一（左侧）：red scarf\n角色二（右侧）：blue scarf").characters)
+    .toEqual([{prompt:"左侧, red scarf"},{prompt:"右侧, blue scarf"}]);
+  const json = '{"prompt":"group","characters":["blue","green"]}';
+  expect(manualCharacterRequest("~~~json\n"+json+"\n~~~","直接出图")?.text).toBe(json);
+  expect(manualCharacterRequest("~~~image-gen\n"+json+"\n~~~",question)).toBeUndefined();
+  expect(manualCharacterRequest("没有工具块",question)?.text).toBe(JSON.stringify({prompt:question}));
+  for (const q of ["帮我写一段普通代码","只写双人提示词","不要生成双人图","多角色生图怎么设置？"])
+    expect(manualCharacterRequest(text,q)).toBeUndefined();
+  expect(manualCharacterRequest("普通回复","画一只猫")).toBeUndefined();
 });

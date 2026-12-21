@@ -55,6 +55,19 @@ describe("协议与上下文", () => {
       }),
     ).toBe("A｜A B｜B");
   });
+  it("已由上下文规划器裁剪的历史不会在协议层再次丢消息或摘要前缀", () => {
+    const r = buildChatRequest(
+      { ...testP("openai-responses"), context: 1 },
+      "系统",
+      [
+        { role: "user", content: "摘要：青桦09", contextPrepared: true },
+        { role: "assistant", content: "最近回答", contextPrepared: true },
+        { role: "user", content: "新问题", contextPrepared: true },
+      ],
+    );
+    expect((r.body as any).input).toHaveLength(3);
+    expect(JSON.stringify(r.body)).toContain("青桦09");
+  });
   it("Claude 和 Gemini 使用各自的版本前缀、角色和认证", () => {
     const a = buildChatRequest(
       { ...testP("anthropic"), baseUrl: "https://example.org/v1" },
