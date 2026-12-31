@@ -90,6 +90,16 @@ import { ThemePicker, useTheme } from "./theme";
 import { useIncomingInvite } from "./sync/open-invite";
 import { localPort } from "./sync/local";
 import { WebAppTools } from "./WebAppTools";
+import { UpdateDialog, UpdateSettingsSection } from "./UpdateDialog";
+import {
+  AUTO_CHECK_COOLDOWN_MS,
+  fetchLatestRelease,
+  loadUpdatePrefs,
+  saveUpdatePrefs,
+  shouldPromptForRelease,
+  type ReleaseInfo,
+} from "./update-check";
+import { loadChatChrome, saveChatChrome, type ChatChromeState } from "./chat/chrome";
 import { addTagsToPool, editResultArtist } from "./manual-artists";
 import {
   builtin,
@@ -347,6 +357,48 @@ export default function App() {
   const [imageSettings, setImageSettings] = useState(false);
   const imageJob = useImages("studio");
   const [chatOpen, setChatOpen] = useState(false), [chatMounted, setChatMounted] = useState(false);
+  const [chatChrome, setChatChrome] = useState<ChatChromeState>(loadChatChrome);
+  const [updatePrompt, setUpdatePrompt] = useState<ReleaseInfo | null>(null);
+  const patchChatChrome = (partial: Partial<ChatChromeState>) => {
+    setChatChrome((prev) => {
+      const next = { ...prev, ...partial };
+      saveChatChrome(next);
+      return next;
+    });
+  };
+  useEffect(() => {
+    const prefs = loadUpdatePrefs();
+    if (!prefs.autoPrompt) return;
+    const now = Date.now();
+    if (prefs.cachedLatest && now - prefs.lastCheckedAt < AUTO_CHECK_COOLDOWN_MS) {
+      if (shouldPromptForRelease(prefs.cachedLatest, prefs)) {
+        setUpdatePrompt(prefs.cachedLatest);
+      }
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void fetchLatestRelease(controller.signal)
+        .then((latest) => {
+          if (cancelled) return;
+          const currentPrefs = loadUpdatePrefs();
+          const updated = { ...currentPrefs, lastCheckedAt: Date.now(), cachedLatest: latest };
+          saveUpdatePrefs(updated);
+          if (shouldPromptForRelease(latest, updated)) {
+            setUpdatePrompt(latest);
+          }
+        })
+        .catch(() => {
+          /* background auto-check fails silently */
+        });
+    }, 1200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, []);
   const [loaded] = useState(loadState),
     [state, setState] = useState(loaded.state),
     [storageError, setStorageError] = useState(loaded.error),
@@ -1010,7 +1062,13 @@ export default function App() {
 
   return (
     <ImageStudio.Provider value={studio}>
-    <div className={chatOpen ? "workbench chat-open" : "workbench"}>
+    <div
+      className={
+        "workbench" +
+        (chatOpen ? " chat-open" : "") +
+        (chatOpen && chatChrome.topCollapsed ? " top-collapsed" : "")
+      }
+    >
       <header className="topbar">
         <h1>NAI5 画师串</h1>
         <ThemePicker theme={theme} change={setTheme}/>
@@ -1060,7 +1118,32 @@ export default function App() {
       </header>
       {imageSettings && <ChatDialog title="生图设置" onClose={() => setImageSettings(false)}><div className="chat-settings-body"><ImageSettingsPanel/></div></ChatDialog>}
       {syncInvite !== null && <SyncDialog key={syncInvite} initial={syncInvite} port={syncPort} close={()=>setSyncInvite(null)}/>}
-      {chatMounted && <ChatWorkspace syncRef={chatPort} visible={chatOpen} output={{ artists: out.artists, combined: out.combined, preset: out.quality }} />}
+      {updatePrompt && (
+        <UpdateDialog
+          release={updatePrompt}
+          onClose={() => setUpdatePrompt(null)}
+          onSkipVersion={(ver) => {
+            const prev = loadUpdatePrefs();
+            saveUpdatePrefs({ ...prev, skippedVersion: ver });
+            setUpdatePrompt(null);
+          }}
+          onDisableAutoPrompt={() => {
+            const prev = loadUpdatePrefs();
+            saveUpdatePrefs({ ...prev, autoPrompt: false });
+            setUpdatePrompt(null);
+          }}
+        />
+      )}
+      {chatMounted && (
+        <ChatWorkspace
+          syncRef={chatPort}
+          visible={chatOpen}
+          chrome={chatChrome}
+          onChangeChrome={patchChatChrome}
+          onFoundRelease={(rel) => setUpdatePrompt(rel)}
+          output={{ artists: out.artists, combined: out.combined, preset: out.quality }}
+        />
+      )}
       {!chatOpen && <>
       {storageError && (
         <div className="alert" role="alert">
@@ -2409,6 +2492,12 @@ export default function App() {
                 浏览器允许本地存储时，会自动保留最近 50
                 次结果。历史包含当时的完整预设、实际画师、权重、种子与数据版本；恢复不重抽。切换预设后可用“保存当前”另存。存储失败时更改仅保留在本次会话。重要结果请导出完整备份，清理浏览器数据会删除本地存档。
               </p>
+              <UpdateSettingsSection
+                onFoundRelease={(rel) => {
+                  setModal(null);
+                  setUpdatePrompt(rel);
+                }}
+              />
             </>
           )}
           {modal === "remoteSources" && (

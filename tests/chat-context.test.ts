@@ -120,4 +120,24 @@ describe("发送上下文", () => {
     expect(importChat(exportChat(state)).sessions[0].sendMode).toBe("followup");
     expect(() => importChat(exportChat(state).replace('"followup"', '"made-up"'))).toThrow();
   });
+
+  it("默认上下文和保留窗口更充裕，自动压缩保留近期附件并同步最新改图提示词", () => {
+    expect(newProvider().context).toBe(80);
+    expect(defaultCompression).toMatchObject({ thresholdTokens: 64_000, thresholdMiB: 16, keepRecent: 12 });
+    const recentPhoto = file("近期参考.png", 2 * 1024 * 1024);
+    const longHistory: ContextMessage[] = [
+      { role: "user", text, attachments: [photo] },
+      { role: "assistant", text: "第一版", revisedImage: {
+        prompt: "watercolor, dramatic moonlit cliff", negative: "blurry", round: 3, total: 3, note: "增强月光对比",
+      } },
+      { role: "user", text: "参考这张近期图", attachments: [recentPhoto] },
+      { role: "user", text: "继续调整" },
+    ];
+    const res = planContext(policy({ thresholdTokens: 256, keepRecent: 3 }), longHistory, "系统");
+    expect(res.turns[0].files).toEqual([]);
+    expect(res.turns[1].content).toContain("dramatic moonlit cliff");
+    expect(res.turns[1].content).toContain("增强月光对比");
+    expect(res.turns[2].files).toEqual([recentPhoto]);
+    expect(res.filesOmitted).toBe(1);
+  });
 });

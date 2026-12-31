@@ -130,7 +130,13 @@ export function keepImageCast(question: string) {
     && !/(?:不要|不用|别|不再)(?:沿用|保留|保持)|换人|新角色|新人物|单人|去掉角色/.test(question);
 }
 
-type CastTurn = { role: string; text: string; interrupted?: boolean; keepPreviousCast?: boolean };
+type CastTurn = {
+  role: string;
+  text: string;
+  interrupted?: boolean;
+  keepPreviousCast?: boolean;
+  revisedImage?: { characters?: CharacterPrompt[] };
+};
 export function priorImageCast(history: CastTurn[], at: number, sent?: {role:string; content:string}[]) {
   // Follow only consecutive, explicitly linked turns on this branch. During
   // generation the source must still be in this request's unabridged window.
@@ -138,7 +144,8 @@ export function priorImageCast(history: CastTurn[], at: number, sent?: {role:str
     const turn = history[i];
     if (turn?.role !== "assistant" || turn.interrupted) return;
     const included = sent?.at(i - at - 2);
-    if (sent && (included?.role !== "assistant" || included.content !== turn.text)) return;
+    if (sent && (included?.role !== "assistant" || !included.content.startsWith(turn.text))) return;
+    if (turn.revisedImage?.characters?.length) return turn.revisedImage.characters;
     const block = /^ {0,3}(\x60{3,}|~{3,})[ \t]*image-gen[ \t]*\r?\n([\s\S]*?)\r?\n {0,3}\1[ \t]*\r?$/im.exec(turn.text);
     if (!block) return;
     try {
@@ -192,20 +199,102 @@ export function chatImagePrompt(text: string, question: string): ImagePrompt {
   return input;
 }
 
-// Move a whole preset already present in a comma-separated prompt, not a
-// substring of a subject tag (e.g. "ink" in "pink").
-function artistsFirst(artists: string, subject: string) {
+function splitPromptTags(raw: string): string[] {
+  const parts: string[] = [];
+  let buf = "";
+  let inWeight = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === ":" && raw[i + 1] === ":") {
+      buf += "::";
+      i++;
+      const trimmed = buf.slice(0, -2).trim();
+      if (!inWeight && /^-?\d+(?:\.\d+)?$/.test(trimmed)) inWeight = true;
+      else if (inWeight) inWeight = false;
+      continue;
+    }
+    if (!inWeight && (ch === "," || ch === "，")) {
+      const tag = buf.trim();
+      if (tag) parts.push(tag);
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  const tail = buf.trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function normalizeTag(tag: string): string {
+  return tag
+    .toLowerCase()
+    .replaceAll("，", ",")
+    .replace(/\s*::\s*/g, "::")
+    .replace(/(-?\d+)\.0+::/g, "$1::")
+    .replace(/(-?\d+\.\d*?[1-9])0+::/g, "$1::")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function artistNamesIn(tag: string): string[] {
+  const inner = tag
+    .replace(/^\s*-?\d+(?:\.\d+)?\s*::\s*/g, "")
+    .replace(/\s*::\s*$/g, "")
+    .replace(/^[\[{(\s]+|[\]})\s]+$/g, "");
+  const names: string[] = [];
+  const parts = inner.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return [];
+  for (const part of parts) {
+    const m = /^[\[{(\s]*artist\s*:\s*([^,，\]})]+?)[\]})\s]*$/i.exec(part);
+    if (!m) return [];
+    names.push(m[1].toLowerCase().replace(/\s+/g, " ").trim());
+  }
+  return names;
+}
+
+// Remove exact or normalized/reformatted occurrences of the locked artist
+// preset (including repeated copies across multi-round visual iteration)
+// without touching unrelated subject tags (e.g. "ink" in "pink").
+export function stripArtistPrefix(subject: string, artists?: string): string {
   let rest = subject.trim();
-  const prefix = artists.trim();
-  if (!prefix) return rest;
-  for (let i = rest.indexOf(prefix); i >= 0; i = rest.indexOf(prefix, i + 1)) {
-    const left = rest.slice(0, i).trimEnd(), right = rest.slice(i + prefix.length).trimStart();
-    if ((!left || /[,，]$/.test(left)) && (!right || /^[,，]/.test(right))) {
-      if (!left) return rest;
-      rest = [left.slice(0, -1).trimEnd(), right.slice(1).trimStart()].filter(Boolean).join(", ");
-      break;
+  const prefix = artists?.trim() ?? "";
+  if (!prefix || !rest) return rest;
+  // First remove any exact boundary-aligned occurrences (all copies, not just the first).
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = rest.indexOf(prefix); i >= 0; i = rest.indexOf(prefix, i + 1)) {
+      const left = rest.slice(0, i).trimEnd(), right = rest.slice(i + prefix.length).trimStart();
+      if ((!left || /[,，]$/.test(left)) && (!right || /^[,，]/.test(right))) {
+        rest = [left.replace(/[,，]\s*$/, "").trimEnd(), right.replace(/^[,，]\s*/, "").trimStart()]
+          .filter(Boolean)
+          .join(", ");
+        changed = true;
+        break;
+      }
     }
   }
+  if (!rest) return "";
+  const presetTags = splitPromptTags(prefix);
+  const presetNorms = new Set(presetTags.map(normalizeTag).filter(Boolean));
+  const presetArtists = new Set(presetTags.flatMap(artistNamesIn));
+  const kept = splitPromptTags(rest).filter((tag) => {
+    const norm = normalizeTag(tag);
+    if (!norm || presetNorms.has(norm)) return false;
+    const names = artistNamesIn(tag);
+    if (names.length && names.every((name) => presetArtists.has(name))) return false;
+    return true;
+  });
+  return kept.join(", ");
+}
+
+// Place the preset once at the start of a comma-separated prompt, stripping
+// exact or slightly reformatted duplicates without touching substring matches.
+function artistsFirst(artists: string, subject: string) {
+  const prefix = artists.trim();
+  if (!prefix) return subject.trim();
+  const rest = stripArtistPrefix(subject, prefix);
   return [prefix, rest].filter(Boolean).join(", ");
 }
 

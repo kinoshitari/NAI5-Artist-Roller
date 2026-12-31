@@ -69,6 +69,7 @@ html[data-theme] input[type="range"]::-moz-range-track { background:var(--contro
 html[data-theme] input[type="range"]::-moz-range-thumb { background:var(--action); border-color:var(--action); }
 html[data-theme] .workbench { background:var(--canvas); border:0; }
 html[data-theme] .topbar { min-height:48px; border-bottom:1px solid var(--line); gap:10px; }
+html[data-theme] .workbench.chat-open .topbar { min-height:36px; gap:8px; padding-bottom:2px; }
 html[data-theme] .topbar h1 { letter-spacing:-.035em; }
 html[data-theme] :is(.theme-picker select,.topbar .chat-mode,.chat-chip,.chat-quick,.image-download) { border-radius:9999px; }
 html[data-theme] .topbar nav { gap:5px; }
@@ -118,6 +119,45 @@ html[data-theme] :is(.chat-compose .chat-chip[aria-pressed=true],.chat-fast-butt
 html[data-theme] :is(.chat-rail-body .chat-session:hover:not(:disabled),.chat-rail-body .chat-branches button:hover:not(:disabled),.chat-compose .chat-attach-button:hover:not(:disabled)) {
   background:var(--hover); color:var(--text); border-color:var(--line);
 }
+html[data-theme] .chat-compose .chat-compose-mini {
+  background:transparent; border-color:transparent; color:var(--dim); border-radius:9999px;
+}
+html[data-theme] .chat-compose .chat-compose-mini:hover:not(:disabled) {
+  background:var(--hover); color:var(--text); border-color:var(--line);
+}
+html[data-theme] .chat-compose .chat-compose-mini.has-active::after {
+  background:var(--action);
+}
+html[data-theme] .chat-compose-expand {
+  background:var(--soft); border-color:var(--line); color:var(--dim); border-radius:9999px;
+}
+html[data-theme] .chat-compose-expand:hover {
+  background:var(--hover); color:var(--text);
+}
+html[data-theme] .update-pill {
+  background:var(--soft); border-color:var(--line); border-radius:9999px; color:var(--dim);
+}
+html[data-theme] .update-pill.latest {
+  background:var(--action); border-color:transparent; color:var(--action-text);
+}
+html[data-theme] .update-notes {
+  background:var(--side); border-color:var(--line); border-radius:12px; color:var(--text);
+}
+html[data-theme] a.update-action-link {
+  background:var(--soft); border-color:var(--line); border-radius:9999px; color:var(--text); box-shadow:none;
+}
+html[data-theme] a.update-action-link:hover {
+  background:var(--hover); color:var(--text);
+}
+html[data-theme] a.update-action-link.primary {
+  background:var(--action); border-color:transparent; color:var(--action-text) !important; box-shadow:none; font-weight:600;
+}
+html[data-theme] a.update-action-link.primary:hover {
+  background:var(--action-hover); color:var(--action-text) !important;
+}
+html[data-theme] :is(.update-dismiss-actions,.update-settings-section) {
+  border-color:var(--line);
+}
 html[data-theme] :is(.chat-model-menu,.chat-msg-actions > div,.chat-feedback,.chat-confirm,.chat-search-undo) {
   background:var(--canvas); color:var(--text); border-color:var(--line); border-radius:14px; box-shadow:var(--shadow);
 }
@@ -160,6 +200,7 @@ html[data-theme] ::-webkit-scrollbar-track { border:0; background:transparent; }
 html[data-theme] ::-webkit-scrollbar-thumb { border:2px solid var(--canvas); background:var(--control-line); border-radius:10px; }
 @media(max-width:960px) {
   html[data-theme] .topbar { gap:2px 8px; }
+  html[data-theme] .workbench.chat-open .topbar { min-height:36px; gap:4px; border-bottom:1px solid var(--line); }
   html[data-theme] .topbar nav { gap:2px; }
   html[data-theme] .chat-main { border:0; }
   html[data-theme] .chat-compose { border-radius:20px 20px 0 0; }

@@ -1,5 +1,12 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { generate, newProvider } from "../src/chat/providers";
+import {
+  acquireNativeKeepAlive,
+  getNativeKeepAliveStatus,
+  NativeStreamError,
+  openNativeBatterySettings,
+  requestNativeNotifications,
+} from "../src/chat/native-stream";
 import { PreviousResponseLost, RequestSizeError, request } from "../src/chat/transport";
 
 type Options = { requestId: string; url: string; body?: string };
@@ -7,6 +14,23 @@ const bridge = vi.hoisted(() => ({
   listeners: new Map<string, (e: object) => void>(),
   start: vi.fn<(options: Options) => Promise<void>>(),
   abort: vi.fn(async (_: { requestId: string }) => {}),
+  setKeepAlive: vi.fn(async (_: { token: string; active: boolean; label?: string }) => {}),
+  getKeepAliveStatus: vi.fn(async () => ({
+    notificationsGranted: false,
+    ignoringBatteryOptimizations: true,
+    serviceRunning: true,
+    lastServiceError: "",
+    androidSdk: 35,
+  })),
+  requestKeepAlivePermissions: vi.fn(async () => ({
+    notificationsGranted: true,
+    ignoringBatteryOptimizations: true,
+    serviceRunning: true,
+    lastServiceError: "",
+    androidSdk: 35,
+    prompted: true,
+  })),
+  openBatterySettings: vi.fn(async () => ({ opened: true })),
   available: vi.fn(() => true),
 }));
 vi.mock("@capacitor/core", () => ({
@@ -15,6 +39,10 @@ vi.mock("@capacitor/core", () => ({
   registerPlugin: () => ({
     start: bridge.start,
     abort: bridge.abort,
+    setKeepAlive: bridge.setKeepAlive,
+    getKeepAliveStatus: bridge.getKeepAliveStatus,
+    requestKeepAlivePermissions: bridge.requestKeepAlivePermissions,
+    openBatterySettings: bridge.openBatterySettings,
     addListener: async (event: string, fn: (e: object) => void) => {
       if (bridge.listeners.has(event)) throw new Error("Duplicate global listener");
       bridge.listeners.set(event, fn);
@@ -151,4 +179,38 @@ it("忽略非标准响应头并安全取消未读完的原生流", async () => {
   expect(res.headers.get("content-type")).toBe("text/event-stream");
   await res.body?.cancel();
   expect(bridge.abort).toHaveBeenCalledExactlyOnceWith({ requestId: id });
+});
+
+it("原生后台保活句柄可成对开启与幂等释放", () => {
+  const release = acquireNativeKeepAlive("正在后台接收 AI 回复");
+  expect(bridge.setKeepAlive).toHaveBeenCalledTimes(1);
+  const call = bridge.setKeepAlive.mock.calls[0][0];
+  expect(call).toMatchObject({ active: true, label: "正在后台接收 AI 回复" });
+  release();
+  release();
+  expect(bridge.setKeepAlive).toHaveBeenCalledTimes(2);
+  expect(bridge.setKeepAlive.mock.calls[1][0]).toEqual({ token: call.token, active: false });
+});
+
+it("原生流式报错附带脱敏诊断详情，并支持查询与请求保活权限", async () => {
+  const started = nextStart();
+  const result = generate(newProvider(), "", turns, () => {});
+  const { requestId: id } = await started;
+  open(id, 200, "text/event-stream");
+  emit("streamError", id, {
+    message: "NETWORK",
+    detail: "未授予通知权限，系统可能在切后台后切断网络；ECONNABORTED · bg=1 · fgs=on · notif=off",
+  });
+  let caught: unknown;
+  try {
+    await result;
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBeInstanceOf(NativeStreamError);
+  expect((caught as NativeStreamError).code).toBe("NETWORK");
+  expect((caught as Error).message).toContain("原生流式连接失败：网络连接中断（未授予通知权限");
+  expect(await getNativeKeepAliveStatus()).toMatchObject({ notificationsGranted: false, androidSdk: 35 });
+  expect(await requestNativeNotifications()).toMatchObject({ notificationsGranted: true, prompted: true });
+  expect(await openNativeBatterySettings()).toBe(true);
 });

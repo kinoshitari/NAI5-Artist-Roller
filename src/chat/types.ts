@@ -49,6 +49,15 @@ export interface ChatNode {
   interrupted?: boolean;
   /** The preceding assistant turn was in scope when the user requested the same cast. */
   keepPreviousCast?: boolean;
+  /** Latest prompt state after visual iteration on this assistant reply. */
+  revisedImage?: {
+    prompt: string;
+    negative?: string;
+    characters?: { prompt: string; negative?: string }[];
+    note?: string;
+    round?: number;
+    total?: number;
+  };
   stats?: ReplyStats;
 }
 export interface Branch {

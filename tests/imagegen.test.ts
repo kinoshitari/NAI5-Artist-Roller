@@ -2,7 +2,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { zipSync } from "fflate";
 import { composeRollPrompt, defaults, generateImage, imageRequest, novelZip, readImagePrompt, withImageTool } from "../src/imagegen/protocol";
 import { readTheme } from "../src/theme";
-import { chatImagePrompt, closedImageBlock, forbidsAutoImage, keepImageCast, loadImageSettings, manualCharacterRequest, priorImageCast, withArtistPreset } from "../src/imagegen/protocol";
+import { chatImagePrompt, closedImageBlock, forbidsAutoImage, keepImageCast, loadImageSettings, manualCharacterRequest, priorImageCast, stripArtistPrefix, withArtistPreset } from "../src/imagegen/protocol";
+import { reviewImage, revision } from "../src/imagegen/iteration";
+import { configureModel } from "../src/chat/model-library";
+import { newProvider } from "../src/chat/providers";
 
 const png = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2bkAAAAASUVORK5CYII=", "base64"));
 const fixture = vi.hoisted(() => ({ native: false, request: vi.fn() }));
@@ -204,4 +207,76 @@ it("分段、JSON 和助手漏标的多角色请求可手动确认，不重复�
   for (const q of ["帮我写一段普通代码","只写双人提示词","不要生成双人图","多角色生图怎么设置？"])
     expect(manualCharacterRequest(text,q)).toBeUndefined();
   expect(manualCharacterRequest("普通回复","画一只猫")).toBeUndefined();
+});
+
+it("多轮改图不会重复叠加画师串，即使模型微调了空格、小数或权重", () => {
+  const presetText = "1.2::artist:caisan ::, 0.70::artist:dkclaus ::, masterpiece, best quality";
+  const choices = [{ id: "p1", name: "测试画师串", text: presetText }];
+  const r1 = withArtistPreset({ prompt: "1girl, blue dress" }, "p1", choices);
+  expect(r1.prompt).toBe(presetText + ", 1girl, blue dress");
+
+  const echoed = "1.2::artist:caisan::, 0.7::artist:dkclaus::, 1.1::artist:caisan ::, masterpiece, best quality, 1girl, blue dress, dramatic rain";
+  const r2 = withArtistPreset({ prompt: echoed, artists: presetText }, "p1", choices);
+  expect(r2.prompt).toBe(presetText + ", 1girl, blue dress, dramatic rain");
+  expect(r2.prompt.match(/artist:caisan/gi)?.length).toBe(1);
+  expect(r2.prompt.match(/artist:dkclaus/gi)?.length).toBe(1);
+
+  expect(stripArtistPrefix("pink hair, ink, cat", "ink")).toBe("pink hair, cat");
+});
+
+it("看图改图携带对话上下文与历史轮次，并将画师前缀独立隔离不重复叠加", async () => {
+  const presetText = "1.2::artist:caisan ::, 0.70::artist:dkclaus ::";
+  const provider = configureModel({ ...newProvider("openai"), apiKey: "k", model: "vision-test" }, { vision: true });
+  const blob = new Blob([png], { type: "image/png" });
+  const image = {
+    id: "img-1",
+    scope: "chat:s:n",
+    created: Date.now(),
+    blob,
+    input: { prompt: presetText + ", 1girl, lantern", artists: presetText },
+    params: { provider: "novelai" as const, model: "nai-diffusion-5-full", size: "832x1216", negative: "lowres" },
+    iteration: { round: 1, total: 3, note: "初版" },
+  };
+  let captured: any;
+  vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+    captured = JSON.parse(String(init?.body));
+    const reply = JSON.stringify({
+      note: "已按上文约定保留红灯笼并加强雨夜反光",
+      prompt: "1.2::artist:caisan::, 0.7::artist:dkclaus::, 1girl, red lantern, wet street reflections",
+      negative: "lowres, fog",
+    });
+    return new Response("data: " + JSON.stringify({ choices: [{ delta: { content: reply } }] }) + "\n\ndata: [DONE]\n\n", {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }));
+  const out = await reviewImage(
+    {
+      provider,
+      goal: "加强雨夜地面反光",
+      originalGoal: "画一位提着红灯笼的少女，编号青桦09",
+      rounds: 3,
+      context: [
+        { role: "user", text: "约定：主角提红灯笼，编号青桦09，保持冷静神情。" },
+        { role: "assistant", text: "明白，已记录红灯笼与青桦09设定。" },
+      ],
+      roundHistory: [{ round: 1, prompt: image.input.prompt, negative: "lowres", note: "初版" }],
+    },
+    image,
+    new AbortController().signal,
+  );
+  expect(captured.messages.some((m: any) => typeof m.content === "string" && m.content.includes("青桦09"))).toBe(true);
+  const reviewPayload = JSON.parse(captured.messages.at(-1).content.find((p: any) => p.type === "text").text);
+  expect(reviewPayload.originalGoal).toContain("青桦09");
+  expect(reviewPayload.goal).toBe("加强雨夜地面反光");
+  expect(reviewPayload.lockedArtistPrefix).toBe(presetText);
+  expect(reviewPayload.prompt).toBe("1girl, lantern");
+  expect(reviewPayload.previousRounds).toHaveLength(1);
+  expect(out.next?.prompt).toBe(presetText + ", 1girl, red lantern, wet street reflections");
+  expect(out.next?.prompt.match(/artist:caisan/gi)?.length).toBe(1);
+
+  const direct = revision(JSON.stringify({
+    note: "修正光线",
+    prompt: presetText + ", " + presetText + ", 1girl, sunset",
+  }), image);
+  expect(direct.next?.prompt).toBe(presetText + ", 1girl, sunset");
 });

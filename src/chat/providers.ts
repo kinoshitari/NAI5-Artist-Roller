@@ -56,7 +56,7 @@ export function newProvider(protocol: Protocol = "openai"): Provider {
     temperature: "",
     topP: "",
     maxTokens: "",
-    context: 30,
+    context: 80,
     stream: true,
     reasoningEffort: "",
   };

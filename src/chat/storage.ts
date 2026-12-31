@@ -198,6 +198,22 @@ function sessionValid(s: Session) {
         (n.interrupted === undefined || typeof n.interrupted === "boolean") &&
         (n.keepPreviousCast === undefined ||
           (n.role === "assistant" && typeof n.keepPreviousCast === "boolean")) &&
+        (n.revisedImage === undefined ||
+          (n.role === "assistant" &&
+            obj(n.revisedImage) &&
+            typeof n.revisedImage.prompt === "string" &&
+            (n.revisedImage.negative === undefined || typeof n.revisedImage.negative === "string") &&
+            (n.revisedImage.note === undefined || typeof n.revisedImage.note === "string") &&
+            (n.revisedImage.round === undefined || Number.isSafeInteger(n.revisedImage.round)) &&
+            (n.revisedImage.total === undefined || Number.isSafeInteger(n.revisedImage.total)) &&
+            (n.revisedImage.characters === undefined ||
+              (Array.isArray(n.revisedImage.characters) &&
+                n.revisedImage.characters.every(
+                  (c: any) =>
+                    obj(c) &&
+                    typeof c.prompt === "string" &&
+                    (c.negative === undefined || typeof c.negative === "string"),
+                ))))) &&
         (n.stats === undefined ||
           (n.role === "assistant" && validReplyStats(n.stats))),
     );

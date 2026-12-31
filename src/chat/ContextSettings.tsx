@@ -30,19 +30,20 @@ export function NumberField({ label, value, min = 1, step = 1, set }: {
 }
 
 const num = (value:number) => value.toLocaleString("zh-CN");
-export function CapacityButton({ tokens, limit, open, disabled }: {
-  tokens:number; limit:number; open:()=>void; disabled:boolean;
+export function CapacityButton({ tokens, limit, omitted = 0, open, disabled }: {
+  tokens:number; limit:number; omitted?:number; open:()=>void; disabled:boolean;
 }) {
   const pct = Math.ceil(tokens * 100 / limit);
-  const label = "文本上下文约 " + num(tokens) + " / " + num(limit) + " tokens";
-  return <button className="chat-quick context-meter" data-high={pct>=85} title={label+" · 调整或压缩"}
+  const label = "文本上下文约 " + num(tokens) + " / " + num(limit) + " tokens"
+    + (omitted > 0 ? "（已截断 " + omitted + " 条早期消息）" : "");
+  return <button className="chat-quick context-meter" data-high={pct>=85 || omitted > 0} title={label+" · 调整或压缩"}
     aria-label="上下文容量" disabled={disabled} onClick={open}>
     <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden>
       <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".22"/>
       <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="2.5"
         pathLength="100" strokeDasharray={Math.min(100,pct)+" 100"} transform="rotate(-90 10 10)"/>
     </svg>
-    <span>{pct}%</span>
+    <span>{omitted > 0 ? `${pct}% · 截断${omitted}` : `${pct}%`}</span>
   </button>;
 }
 
@@ -58,12 +59,15 @@ export function ContextSettings({ provider, messages, system, update, mode, chan
   const digest = session.branches.find(b=>b.id===session.activeBranchId)?.digest;
   const plan = planContext(provider, messages, system, mode, digest);
   const limit = capacity(provider), used = plan.after.tokens;
-  const [keep,setKeep] = useState(1);
+  const history = pathTo(session);
+  const answerCount = history.filter(n => n.role === "assistant" && !n.interrupted && n.text.trim()).length;
+  const defaultKeep = Math.min(4, Math.max(1, answerCount - 1));
+  const [customKeep, setKeep] = useState<number | null>(null);
+  const keep = customKeep ?? defaultKeep;
   const [status, setStatus] = useState("");
   const [running, setRunning] = useState(false);
   const controller = useRef<AbortController | null>(null);
   useEffect(()=>()=>controller.current?.abort(), []);
-  const history = pathTo(session);
   const source = summarySource(history,digest,keep);
   const batches = summaryBatches(source.text,provider).length;
   const previousInput = history.slice().reverse().find(n=>n.stats?.usage?.input !== undefined)?.stats?.usage?.input;
@@ -83,7 +87,7 @@ export function ContextSettings({ provider, messages, system, update, mode, chan
   }
   const note = compressionNote(plan);
   const linked = usesResponseContinuation(provider);
-  const largerLimit = Math.max(30, Math.ceil(messages.length / 10) * 10);
+  const largerLimit = Math.max(80, Math.ceil(messages.length / 20) * 20);
   return (
     <section className="chat-context-settings">
       <div className="chat-section-line"><h3>上下文与压缩</h3><small>{provider.name}</small></div>
@@ -103,7 +107,7 @@ export function ContextSettings({ provider, messages, system, update, mode, chan
         <div className="compact-controls">
           <label>保留最近
             <select aria-label="压缩后保留轮数" value={keep} onChange={e=>setKeep(+e.target.value)}>
-              {[0,1,2,3,5,10].map(n=><option value={n} key={n}>{n} 轮原文</option>)}
+              {[0,1,2,3,4,6,8,12,16].map(n=><option value={n} key={n}>{n} 轮原文</option>)}
             </select>
           </label>
           <button type="button" className="chat-compact" disabled={!provider.model || !source.count || provider.context===1}
@@ -154,7 +158,7 @@ export function ContextSettings({ provider, messages, system, update, mode, chan
         <div className="chat-section-line"><h4>本分支预览</h4><span>{plan.summarized ? "摘要 ＋ " : ""}历史 {Math.max(0, plan.turns.length-1-Number(!!plan.summarized))} 条 ＋ 本条</span></div>
         {provider.context === 1 && <p>上限为 1，只发本条，不发送历史。</p>}
         {note && <p>{note}</p>}
-        {(provider.context < 3 || plan.omitted > 0) &&
+        {(provider.context < 80 || plan.omitted > 0) &&
           <button type="button" onClick={() => update({context: largerLimit})}>将上限调至 {largerLimit} 条</button>}
         <dl>
           <dt>文本估算</dt>

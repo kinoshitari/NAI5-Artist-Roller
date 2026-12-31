@@ -1,49 +1,191 @@
 package com.kinoshitari.nai5artistroller;
 
-import android.text.TextUtils;
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.Base64;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.ConnectException;
-import java.net.HttpURLConnection;
-import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
-import java.net.UnknownHostException;
-import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import javax.net.ssl.SSLException;
 
 @CapacitorPlugin(name = "NativeStreamHttp")
-public class NativeStreamHttpPlugin extends Plugin {
-    private final ExecutorService workers = Executors.newCachedThreadPool();
-    private final ConcurrentHashMap<String, ActiveStream> active = new ConcurrentHashMap<>();
+public class NativeStreamHttpPlugin extends Plugin implements NativeStreamManager.EventSink {
+    static final String PREFS_NAME = "nai5_keepalive_prefs";
+    static final String KEY_ASKED_NOTIF = "asked_post_notifications_v1";
+    static final int REQ_POST_NOTIFICATIONS = 41732;
 
-    private static final class ActiveStream {
-        volatile boolean aborted;
-        volatile HttpURLConnection connection;
-        volatile InputStream input;
+    @Override
+    public void load() {
+        super.load();
+        NativeStreamManager.get().attach(getContext(), this);
+    }
 
-        void abort() {
-            aborted = true;
-            HttpURLConnection conn = connection;
-            if (conn != null) conn.disconnect();
-            InputStream stream = input;
-            if (stream != null) {
-                try { stream.close(); } catch (IOException ignored) {}
+    @Override
+    public void dispatchEvent(String id, StreamEventQueue.Event item) {
+        switch (item.kind) {
+            case OPEN -> {
+                JSObject headers = new JSObject();
+                if (item.headers != null) {
+                    for (Map.Entry<String, String> entry : item.headers.entrySet()) {
+                        headers.put(entry.getKey(), entry.getValue());
+                    }
+                }
+                notifyListeners("streamOpen", event(id).put("status", item.status).put("headers", headers));
             }
+            case CHUNK -> notifyListeners("streamChunk",
+                event(id).put("data", Base64.encodeToString(item.data, Base64.NO_WRAP)));
+            case END -> notifyListeners("streamEnd", event(id));
+            case ERROR -> {
+                JSObject payload = event(id).put("message", item.message);
+                if (item.detail != null && !item.detail.isEmpty()) {
+                    payload.put("detail", item.detail);
+                }
+                notifyListeners("streamError", payload);
+            }
+        }
+    }
+
+    @PluginMethod
+    public void setKeepAlive(PluginCall call) {
+        String token = call.getString("token");
+        Boolean on = call.getBoolean("active", false);
+        String label = call.getString("label");
+        if (token == null || token.isEmpty()) {
+            call.reject("Invalid keepAlive token");
+            return;
+        }
+        if (Boolean.TRUE.equals(on)) {
+            NativeStreamManager.get().acquireKeepAlive(getContext(), "js:" + token, label);
+        } else {
+            NativeStreamManager.get().releaseKeepAlive(getContext(), "js:" + token);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getKeepAliveStatus(PluginCall call) {
+        call.resolve(buildKeepAliveStatus(getContext()));
+    }
+
+    @PluginMethod
+    public void requestKeepAlivePermissions(PluginCall call) {
+        Activity activity = getActivity();
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        boolean prompted = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            boolean askedBefore = prefs.getBoolean(KEY_ASKED_NOTIF, false);
+            if (activity != null && (!askedBefore || ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS))) {
+                prefs.edit().putBoolean(KEY_ASKED_NOTIF, true).apply();
+                ActivityCompat.requestPermissions(
+                    activity,
+                    new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                    REQ_POST_NOTIFICATIONS
+                );
+                prompted = true;
+            } else {
+                openNotificationSettingsIntent(activity, ctx);
+                prompted = true;
+            }
+        } else if (!StreamKeepAliveService.areNotificationsGranted(ctx)) {
+            openNotificationSettingsIntent(activity, ctx);
+            prompted = true;
+        }
+        JSObject status = buildKeepAliveStatus(ctx);
+        status.put("prompted", prompted);
+        call.resolve(status);
+    }
+
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        Activity activity = getActivity();
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        boolean opened = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !StreamKeepAliveService.isIgnoringBatteryOptimizations(ctx)) {
+            opened = startSettingsIntent(activity, ctx, new Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + ctx.getPackageName())
+            ));
+        }
+        if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            opened = startSettingsIntent(activity, ctx, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        }
+        if (!opened) {
+            opened = startSettingsIntent(activity, ctx, new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + ctx.getPackageName())
+            ));
+        }
+        call.resolve(new JSObject().put("opened", opened));
+    }
+
+    private static JSObject buildKeepAliveStatus(Context ctx) {
+        JSObject status = new JSObject();
+        status.put("notificationsGranted", StreamKeepAliveService.areNotificationsGranted(ctx));
+        status.put("ignoringBatteryOptimizations", StreamKeepAliveService.isIgnoringBatteryOptimizations(ctx));
+        status.put("serviceRunning", StreamKeepAliveService.isRunningInForeground());
+        String err = StreamKeepAliveService.getLastError();
+        status.put("lastServiceError", err == null ? "" : err);
+        status.put("androidSdk", Build.VERSION.SDK_INT);
+        return status;
+    }
+
+    private static void openNotificationSettingsIntent(Activity activity, Context ctx) {
+        Intent intent;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.getPackageName());
+        } else {
+            intent = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + ctx.getPackageName())
+            );
+        }
+        if (!startSettingsIntent(activity, ctx, intent)) {
+            startSettingsIntent(activity, ctx, new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + ctx.getPackageName())
+            ));
+        }
+    }
+
+    private static boolean startSettingsIntent(Activity activity, Context ctx, Intent intent) {
+        try {
+            if (activity != null) {
+                activity.startActivity(intent);
+            } else {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -68,83 +210,24 @@ public class NativeStreamHttpPlugin extends Plugin {
             call.reject("Invalid stream request");
             return;
         }
+        Map<String, String> headerMap = new LinkedHashMap<>();
         for (Iterator<String> it = headers.keys(); it.hasNext();) {
-            if (!(headers.opt(it.next()) instanceof String)) {
+            String key = it.next();
+            Object value = headers.opt(key);
+            if (!(value instanceof String)) {
                 call.reject("Invalid request headers");
                 return;
             }
-        }
-        ActiveStream stream = new ActiveStream();
-        if (active.putIfAbsent(id, stream) != null) {
-            call.reject("Stream already exists");
-            return;
+            headerMap.put(key, (String) value);
         }
         try {
-            workers.execute(() -> run(id, stream, url, method, headers, body));
+            if (!NativeStreamManager.get().startStream(getContext(), id, url, method, headerMap, body)) {
+                call.reject("Stream already exists");
+                return;
+            }
             call.resolve();
         } catch (RejectedExecutionException stopped) {
-            active.remove(id, stream);
             call.reject("Stream transport closed");
-        }
-    }
-
-    private void run(String id, ActiveStream stream, URL url, String method, JSObject headers, String body) {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) url.openConnection();
-            stream.connection = conn;
-            if (stream.aborted) return;
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(20000);
-            conn.setReadTimeout(0);
-            conn.setUseCaches(false);
-            conn.setRequestMethod(method);
-            boolean hasEncoding = false;
-            for (Iterator<String> it = headers.keys(); it.hasNext();) {
-                String key = it.next();
-                if ("Accept-Encoding".equalsIgnoreCase(key)) hasEncoding = true;
-                conn.setRequestProperty(key, headers.getString(key));
-            }
-            if (!hasEncoding) conn.setRequestProperty("Accept-Encoding", "identity");
-            if ("POST".equals(method) && body != null) {
-                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-                conn.setDoOutput(true);
-                conn.setFixedLengthStreamingMode(bytes.length);
-                try (OutputStream output = conn.getOutputStream()) { output.write(bytes); }
-            }
-            if (stream.aborted) return;
-            int status = conn.getResponseCode();
-            JSObject responseHeaders = new JSObject();
-            for (Map.Entry<String, List<String>> entry : conn.getHeaderFields().entrySet()) {
-                if (entry.getKey() != null) responseHeaders.put(entry.getKey(), TextUtils.join(", ", entry.getValue()));
-            }
-            if (stream.aborted) return;
-            notifyListeners("streamOpen", event(id).put("status", status).put("headers", responseHeaders));
-            if (status >= 400 || (status >= 200 && status < 300)) {
-                try (InputStream input = status >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
-                    stream.input = input;
-                    byte[] buffer = new byte[8192];
-                    int remaining = 64 * 1024;
-                    while (!stream.aborted && input != null && (status < 400 || remaining > 0)) {
-                        int n = input.read(buffer, 0, status < 400 ? buffer.length : Math.min(buffer.length, remaining));
-                        if (n < 0 || stream.aborted) break;
-                        if (status >= 400) remaining -= n;
-                        notifyListeners("streamChunk", event(id).put("data", Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP)));
-                    }
-                }
-            }
-            if (!stream.aborted) notifyListeners("streamEnd", event(id));
-        } catch (Exception e) {
-            if (!stream.aborted) {
-                String reason = e instanceof SocketTimeoutException ? "TIMEOUT"
-                    : e instanceof SSLException ? "TLS"
-                    : e instanceof UnknownHostException ? "DNS"
-                    : e instanceof ConnectException ? "CONNECT" : "NETWORK";
-                notifyListeners("streamError", event(id).put("message", reason));
-            }
-        } finally {
-            if (conn != null) conn.disconnect();
-            active.remove(id, stream);
         }
     }
 
@@ -153,16 +236,33 @@ public class NativeStreamHttpPlugin extends Plugin {
     @PluginMethod
     public void abort(PluginCall call) {
         String id = call.getString("requestId");
-        ActiveStream stream = id == null ? null : active.remove(id);
-        if (stream != null) stream.abort();
+        NativeStreamManager.get().abortStream(getContext(), id);
         call.resolve();
     }
 
     @Override
+    protected void handleOnPause() {
+        NativeStreamManager.get().onPause();
+        super.handleOnPause();
+    }
+
+    @Override
+    protected void handleOnStop() {
+        NativeStreamManager.get().onStop();
+        super.handleOnStop();
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        NativeStreamManager.get().onResume(getContext(), this);
+    }
+
+    @Override
     protected synchronized void handleOnDestroy() {
-        for (ActiveStream stream : active.values()) stream.abort();
-        active.clear();
-        workers.shutdownNow();
+        // Never abort active streams or stop the foreground keep-alive service here:
+        // background Activity reclamation must not kill in-flight requests.
+        NativeStreamManager.get().detach(this);
         super.handleOnDestroy();
     }
 }

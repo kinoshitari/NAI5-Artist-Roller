@@ -10,6 +10,8 @@ export const singleName = 'NAI5-Artist-Roller-Offline.html';
 
 /** Bundle the same application entry as one classic script, including all data. */
 export async function buildSingle() {
+  const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const appVersion = String(pkg.version || '0.0.0');
   const result = await build({
     root,
     configFile: false,
@@ -20,6 +22,7 @@ export async function buildSingle() {
       'process.env.NODE_ENV': JSON.stringify('production'),
       __NAI5_BROWSER_ONLY__: 'true',
       __NAI5_PWA__: 'false',
+      __NAI5_APP_VERSION__: JSON.stringify(appVersion),
     },
     build: {
       write: false,

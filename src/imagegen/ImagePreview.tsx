@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Download, ImageIcon, RotateCw, Trash2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Download, ImageIcon, RotateCw, Trash2 } from "lucide-react";
+import { copyTextToClipboard } from "../browser-io";
 import { ImageViewer } from "./ImageViewer";
 import { imageName, hasNativeImageSave, saveNativeImage, type SavedImage } from "./store";
 import type { ImageJob } from "./use-images";
@@ -15,11 +16,12 @@ function useBlobUrl(blob?: Blob) {
   return object?.blob === blob ? object?.url : undefined;
 }
 
-function Thumbnail({ image, current, choose }: { image: SavedImage; current: boolean; choose: () => void }) {
+function Thumbnail({ image, index, current, choose }: { image: SavedImage; index: number; current: boolean; choose: () => void }) {
   const url = useBlobUrl(image.blob);
-  return <button type="button" aria-pressed={current} aria-label={"查看 " + new Date(image.created).toLocaleString("zh-CN")}
-    title={image.input.prompt.slice(0, 120)} onClick={choose}>
+  return <button type="button" aria-pressed={current} aria-label={"查看第 " + index + " 轮 · " + new Date(image.created).toLocaleString("zh-CN")}
+    title={"第 " + index + " 轮：" + image.input.prompt.slice(0, 120)} onClick={choose}>
     {url && <img src={url} loading="lazy" alt=""/>}
+    <span className="generation-thumb-badge" aria-hidden>#{index}</span>
   </button>;
 }
 
@@ -33,13 +35,18 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false, ref
   const [drop, confirmDrop] = useState(false);
   const [saving, setSaving] = useState(false);
   const [receipt, setReceipt] = useState<{ id: string; text: string; success?: boolean }>();
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const notice = receipt?.id === image?.id ? receipt?.text : undefined;
-  useEffect(() => { confirmDrop(false); }, [image?.id]);
+  useEffect(() => { confirmDrop(false); setCopiedPrompt(false); }, [image?.id]);
   useEffect(() => {
     if (!receipt?.success) return;
     const timer = setTimeout(() => setReceipt(undefined), 3500);
     return () => clearTimeout(timer);
   }, [receipt]);
+  const currentIdx = image ? items.findIndex(x => x.id === image.id) : -1;
+  const chronoRound = currentIdx >= 0 ? items.length - currentIdx : 0;
+  const olderImage = currentIdx >= 0 && currentIdx < items.length - 1 ? items[currentIdx + 1] : undefined;
+  const newerImage = currentIdx > 0 ? items[currentIdx - 1] : undefined;
   async function save(original: SavedImage, document: boolean) {
     if (saving) return;
     setSaving(true);
@@ -69,8 +76,25 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false, ref
       </div>
     </div>}
     {image && url && <div className="generation-image">
-      {image.iteration && <div className="iteration-note"><strong>第 {image.iteration.round} / {image.iteration.total} 轮</strong>
-        {image.iteration.note && <span>{image.iteration.note}</span>}</div>}
+      {items.length > 1 && currentIdx >= 0 && <div className="generation-round-nav" role="group" aria-label="切换历史轮次">
+        <button type="button" disabled={!olderImage} aria-label="上一轮"
+          onClick={() => olderImage && (pick(olderImage.id), setZoom(false))}>
+          <ChevronLeft size={15}/> 上一轮
+        </button>
+        <span className="generation-round-label">
+          第 {chronoRound} / {items.length} 轮{currentIdx === 0 ? "（最新）" : ""}
+        </span>
+        <button type="button" disabled={!newerImage} aria-label="下一轮"
+          onClick={() => newerImage && (pick(newerImage.id), setZoom(false))}>
+          下一轮 <ChevronRight size={15}/>
+        </button>
+        {currentIdx > 0 && <button type="button" onClick={() => { pick(items[0].id); setZoom(false); }}>回到最新</button>}
+      </div>}
+      {image.iteration && <div className="iteration-note">
+        <strong>第 {image.iteration.round} / {image.iteration.total} 轮</strong>
+        {image.iteration.goal && <span className="iteration-goal">要求：{image.iteration.goal}</span>}
+        {image.iteration.note && <span>AI 输出：{image.iteration.note}</span>}
+      </div>}
       <button className="generation-enlarge" aria-label="放大生成图片" onClick={() => setZoom(true)}><img src={url} alt="生成图片"/></button>
       {image.input.artists && <p className="generation-artists" title={image.input.artists}>{image.input.artists}</p>}
       <div className="generation-actions">
@@ -87,6 +111,17 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false, ref
       </div>}
       {notice && <p role="status">{notice}</p>}
       <details className="generation-info"><summary>提示词与生成参数</summary>
+        <div className="generation-actions">
+          <button type="button" onClick={async () => {
+            if (await copyTextToClipboard(image.input.prompt)) {
+              setCopiedPrompt(true);
+              setTimeout(() => setCopiedPrompt(false), 2000);
+            }
+          }}>
+            {copiedPrompt ? <Check size={14}/> : <Copy size={14}/>}
+            {copiedPrompt ? "已复制本轮提示词" : "复制本轮提示词"}
+          </button>
+        </div>
         <p>{image.input.prompt}</p>
         {image.input.characters?.map((c,i) => <p key={i}>角色 {i+1}：{c.prompt}{c.negative && <>（排除：{c.negative}）</>}</p>)}
         <small>{image.params.provider === "openai" ? "OpenAI 兼容" : "NovelAI"} · {image.params.model} · {image.params.size}
@@ -97,7 +132,7 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false, ref
       {zoom && <ImageViewer key={image.id} url={url} download={download} notice={notice} close={() => setZoom(false)}/>}
     </div>}
     {items.length > 1 && <div className="generation-history" aria-label="最近生成记录">
-      {items.map(x => <Thumbnail key={x.id} image={x} current={x.id === image?.id} choose={() => { pick(x.id); setZoom(false); }}/>)}
+      {items.map((x, idx) => <Thumbnail key={x.id} image={x} index={items.length - idx} current={x.id === image?.id} choose={() => { pick(x.id); setZoom(false); }}/>)}
       {more && <button onClick={more}>更早的记录</button>}
     </div>}
     {!image && !pending && !error && !compact && <div className="generation-empty">

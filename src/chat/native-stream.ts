@@ -6,17 +6,73 @@ interface Events {
   streamOpen: { status: number; headers: Record<string, string> };
   streamChunk: { data: string };
   streamEnd: object;
-  streamError: { message: string };
+  streamError: { message: string; detail?: string };
+}
+export interface NativeKeepAliveStatus {
+  notificationsGranted: boolean;
+  ignoringBatteryOptimizations: boolean;
+  serviceRunning: boolean;
+  lastServiceError: string;
+  androidSdk: number;
+  prompted?: boolean;
 }
 type Session = { [K in keyof Events]: (e: Events[K]) => void };
 const plugin = registerPlugin<{
   start(options: Omit<WireRequest, "body" | "stream"> & { requestId: string; body?: string }): Promise<void>;
   abort(options: { requestId: string }): Promise<void>;
+  setKeepAlive?: (options: { token: string; active: boolean; label?: string }) => Promise<void>;
+  getKeepAliveStatus?: () => Promise<NativeKeepAliveStatus>;
+  requestKeepAlivePermissions?: () => Promise<NativeKeepAliveStatus>;
+  openBatterySettings?: () => Promise<{ opened: boolean }>;
   addListener<K extends keyof Events>(name: K, fn: (e: Events[K] & { requestId: string }) => void): Promise<PluginListenerHandle>;
 }>("NativeStreamHttp");
 
 export function hasNativeStreamHttp() {
-  return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable("NativeStreamHttp");
+  return (
+    Capacitor.isNativePlatform() &&
+    typeof Capacitor.isPluginAvailable === "function" &&
+    Capacitor.isPluginAvailable("NativeStreamHttp")
+  );
+}
+
+export function acquireNativeKeepAlive(label?: string): () => void {
+  if (!hasNativeStreamHttp() || typeof plugin.setKeepAlive !== "function") return () => {};
+  const token = uid();
+  let released = false;
+  void Promise.resolve(plugin.setKeepAlive({ token, active: true, label })).catch(() => {});
+  return () => {
+    if (released) return;
+    released = true;
+    void Promise.resolve(plugin.setKeepAlive?.({ token, active: false })).catch(() => {});
+  };
+}
+
+export async function getNativeKeepAliveStatus(): Promise<NativeKeepAliveStatus | null> {
+  if (!hasNativeStreamHttp() || typeof plugin.getKeepAliveStatus !== "function") return null;
+  try {
+    return await plugin.getKeepAliveStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestNativeNotifications(): Promise<NativeKeepAliveStatus | null> {
+  if (!hasNativeStreamHttp() || typeof plugin.requestKeepAlivePermissions !== "function") return null;
+  try {
+    return await plugin.requestKeepAlivePermissions();
+  } catch {
+    return null;
+  }
+}
+
+export async function openNativeBatterySettings(): Promise<boolean> {
+  if (!hasNativeStreamHttp() || typeof plugin.openBatterySettings !== "function") return false;
+  try {
+    const res = await plugin.openBatterySettings();
+    return !!res?.opened;
+  } catch {
+    return false;
+  }
 }
 
 const sessions = new Map<string, Session>();
@@ -38,7 +94,9 @@ function listen() {
 }
 
 export class NativeStreamError extends Error {
-  constructor(code?: string) {
+  readonly code?: string;
+  readonly detail?: string;
+  constructor(code?: string, detail?: string) {
     const reason = code === "TIMEOUT" ? "连接超时"
       : code === "TLS" ? "TLS 连接失败，请检查服务证书"
       : code === "DNS" ? "无法解析主机名"
@@ -46,7 +104,10 @@ export class NativeStreamError extends Error {
       : code === "RESPONSE" ? "响应格式无效"
       : code === "NETWORK" ? "网络连接中断"
       : "未能启动原生请求";
-    super("原生流式连接失败：" + reason);
+    const suffix = detail && detail.trim() ? "（" + detail.trim() + "）" : "";
+    super("原生流式连接失败：" + reason + suffix);
+    this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -94,7 +155,7 @@ export function nativeStreamRequest(r: WireRequest, signal?: AbortSignal): Promi
         controller?.close();
         cleanup();
       },
-      streamError({ message }) { fail(new NativeStreamError(message)); },
+      streamError({ message, detail }) { fail(new NativeStreamError(message, detail)); },
     });
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) return abort();

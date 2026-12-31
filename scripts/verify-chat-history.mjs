@@ -66,7 +66,7 @@ try {
   assert.equal((await send("只发本条")).input.length,1);
   await last.getByText(/未发送历史/).waitFor();
   await button("上下文设置").click();
-  await button("将上限调至 30 条").click();
+  await button("将上限调至 80 条").click();
   await button("关闭弹窗").click();
   const restored = await send("现在约定是什么？");
   assert.equal(restored.input.length,7);

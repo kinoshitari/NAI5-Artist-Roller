@@ -36,9 +36,15 @@ button.generation-enlarge,.generation-history button { display:grid; place-items
 .generation-info { border-top:1px solid var(--row-line); padding-top:8px; overflow-wrap:anywhere; }
 .generation-info summary { cursor:pointer; color:var(--dim); }
 .generation-history { display:flex; gap:6px; flex-wrap:wrap; }
-.generation-history button:has(img) { width:50px; height:50px; }
+.generation-history button:has(img) { position:relative; width:50px; height:50px; }
 .generation-history img { width:100%; height:100%; object-fit:cover; }
+.generation-thumb-badge { position:absolute; right:2px; bottom:2px; padding:0 4px; font-size:10px; line-height:1.35;
+  background:rgba(0,0,0,.72); color:#fff; border-radius:3px; pointer-events:none; }
 .generation-history button[aria-pressed=true] { outline:2px solid var(--text); outline-offset:-2px; }
+.generation-round-nav { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:12px; }
+.generation-round-nav button { min-height:28px; padding:2px 8px; display:inline-flex; align-items:center; gap:3px; }
+.generation-round-label { color:var(--dim); margin-inline:2px; }
+.iteration-goal { width:100%; color:var(--text); }
 .modal.image-viewer {
   width:min(1180px,94vw); height:min(94dvh,1080px); max-height:96dvh;
   overflow:hidden; overscroll-behavior:contain;
@@ -148,8 +154,8 @@ button.generation-enlarge,.generation-history button { display:grid; place-items
 .chat-code-language > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .chat-code-bar { flex-wrap:wrap; }
 @media (max-width:960px) {
-  .topbar { display:grid; grid-template-columns:minmax(0,1fr) auto; }
-  .topbar nav { grid-column:1/-1; margin:0; }
+  .workbench:not(.chat-open) .topbar { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+  .workbench:not(.chat-open) .topbar nav { grid-column:1/-1; margin:0; }
   .theme-picker select { min-height:36px; }
   .mobile-bottom-bar { grid-template-columns:minmax(0,0.65fr) minmax(0,1.35fr) minmax(0,2fr); }
   .mobile-bottom-bar .mobile-generate { padding-inline:3px; font-size:13px; min-width:0; }

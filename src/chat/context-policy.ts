@@ -4,12 +4,12 @@ import { withSources } from "./search";
 import type { ChatAttachment, ChatNode, ContextCompression, ContextDigest, Provider, Role, SendMode } from "./types";
 
 export const defaultCompression: ContextCompression = {
-  enabled: false, thresholdTokens: 16_000, thresholdMiB: 8, keepRecent: 4,
+  enabled: false, thresholdTokens: 64_000, thresholdMiB: 16, keepRecent: 12,
 };
 const MiB = 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-export type ContextMessage = Pick<ChatNode, "role" | "text" | "sources" | "attachments" | "reasoningSummary"> & { id?: string };
+export type ContextMessage = Pick<ChatNode, "role" | "text" | "sources" | "attachments" | "reasoningSummary" | "revisedImage"> & { id?: string };
 export const capacity = (p: Provider) => activeModel(p)?.contextTokens ?? 128_000;
 export const estimateTokens = (text: string) => Math.ceil(encoder.encode(text).length / 3);
 export interface PlannedTurn {
@@ -61,7 +61,21 @@ export function planContext(provider: Provider, history: ContextMessage[], syste
   const nodes = contextWindow(summarized ? {...provider,context:provider.context-1} : provider, eligible);
   const omitted = eligible.length - nodes.length;
   let nameOnly = 0;
-  const texts = nodes.map((node) => withSources(node.text, node.sources));
+  const texts = nodes.map((node) => {
+    let text = withSources(node.text, node.sources);
+    if (node.role === "assistant" && node.revisedImage?.prompt) {
+      const { prompt, negative, characters, note, round, total } = node.revisedImage;
+      const tag = round && total ? `（第 ${round}/${total} 轮）` : "";
+      const summary = JSON.stringify({
+        prompt,
+        ...(negative !== undefined ? { negative } : {}),
+        ...(characters?.length ? { characters } : {}),
+        ...(note ? { note } : {}),
+      });
+      text += `\n\n[该消息后续经看图改图更新为最新生图提示词${tag}：${summary}]`;
+    }
+    return text;
+  });
   const turns = nodes.map((node, index): PlannedTurn => {
     const all = node.attachments ?? [];
     const files = !vision && index < nodes.length - 1 ? all.filter((file) => file.kind === "text") : all;
@@ -87,22 +101,24 @@ export function planContext(provider: Provider, history: ContextMessage[], syste
   if (turns.length < 2 || (!compress && !followup)) return full;
   const older = compress ? Math.max(0, turns.length - rules.keepRecent) : 0;
   const budget = compress ? Math.min(rules.thresholdTokens * 3, rules.thresholdMiB * MiB) : 0;
-  const perExcerpt = Math.max(64, Math.min(1200, Math.floor(budget / (4 * Math.max(1, older)))));
+  const perExcerpt = Math.max(240, Math.min(3600, Math.floor(budget / (4 * Math.max(1, older)))));
   const lastAssistant = turns.map((turn) => turn.role).lastIndexOf("assistant");
   let excerpts = 0, filesOmitted = nameOnly;
   const compact = turns.map((turn, index) => {
     if (index === turns.length - 1) return turn;
     // Layer the session choice on top of the user's existing context limits.
     const shortAnswer = followup && turn.role === "assistant" && index < lastAssistant;
-    const cap = Math.min(index < older ? perExcerpt : Infinity, shortAnswer ? 900 : Infinity);
+    const cap = Math.min(index < older ? perExcerpt : Infinity, shortAnswer ? 2400 : Infinity);
     let content = Number.isFinite(cap) ? excerpt(texts[index], cap) : texts[index];
     if (content !== texts[index]) excerpts++;
+    const stripFiles = followup || index < older;
     const files = nodes[index].attachments ?? [];
-    if (files.length) {
+    if (stripFiles && files.length) {
       filesOmitted += turn.files.length;
       content += "\n[历史附件，仅文件名：" + files.map((file) => file.name).join("、") + "]";
+      return { role: turn.role, content, files: [] };
     }
-    return { role: turn.role, content, files: [] };
+    return { role: turn.role, content, files: turn.files };
   });
   if (!excerpts && !filesOmitted) return full;
   const final = [...prefix,...compact];

@@ -67,6 +67,15 @@ import {
 
 import { ImageIcon } from "lucide-react";
 import { ImageSettingsPanel } from "../imagegen/ImageSettings";
+import { UpdateSettingsSection } from "../UpdateDialog";
+import type { ReleaseInfo } from "../update-check";
+import {
+  getNativeKeepAliveStatus,
+  hasNativeStreamHttp,
+  openNativeBatterySettings,
+  requestNativeNotifications,
+  type NativeKeepAliveStatus,
+} from "./native-stream";
 
 export type SettingsTab = "image" | "model" | "context" | "search" | "prompt" | "backup";
 type Props = {
@@ -77,6 +86,7 @@ type Props = {
   contextSystem: string;
   onClose: () => void;
   onRestore: (s: ChatState) => void;
+  onFoundRelease?: (release: ReleaseInfo) => void;
   raw?: string;
 };
 function Field({
@@ -218,6 +228,7 @@ export function ChatSettingsModal({
   contextSystem,
   onClose,
   onRestore,
+  onFoundRelease,
   raw,
 }: Props) {
   const [tab, setTab] = useState(initial),
@@ -239,7 +250,26 @@ export function ChatSettingsModal({
   } | null>(null);
   const request = useRef<AbortController | null>(null);
   const confirmRef = useRef<HTMLDivElement | null>(null);
+  const [keepAlive, setKeepAlive] = useState<NativeKeepAliveStatus | null>(null);
+  const nativeAndroid = hasNativeStreamHttp();
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (!nativeAndroid || tab !== "model") return;
+    let cancelled = false;
+    const refresh = () => {
+      void getNativeKeepAliveStatus().then((st) => {
+        if (!cancelled && st) setKeepAlive(st);
+      });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [nativeAndroid, tab]);
   useEffect(() => {
     if (confirm) confirmRef.current?.scrollIntoView({ block: "nearest" });
   }, [confirm]);
@@ -755,6 +785,46 @@ export function ChatSettingsModal({
                 >
                   测试连接
                 </button>
+              </div>
+            )}
+            {nativeAndroid && keepAlive && (
+              <div className="chat-form span-two">
+                <div className="chat-section-line chat-divider">
+                  <h3>Android 后台保活状态</h3>
+                  <button
+                    type="button"
+                    onClick={() => void getNativeKeepAliveStatus().then((st) => st && setKeepAlive(st))}
+                  >
+                    刷新状态
+                  </button>
+                </div>
+                <small>
+                  通知权限：{keepAlive.notificationsGranted ? "已开启" : "未开启（切后台易被系统断流）"} · 电池优化：
+                  {keepAlive.ignoringBatteryOptimizations ? "已无限制" : "受系统优化限制"}
+                  {keepAlive.lastServiceError ? ` · 最近保活异常：${keepAlive.lastServiceError}` : ""}
+                </small>
+                <div className="chat-tools">
+                  {!keepAlive.notificationsGranted && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void requestNativeNotifications().then((st) => {
+                          if (st) setKeepAlive(st);
+                        })
+                      }
+                    >
+                      开启通知权限
+                    </button>
+                  )}
+                  {!keepAlive.ignoringBatteryOptimizations && (
+                    <button
+                      type="button"
+                      onClick={() => void openNativeBatterySettings()}
+                    >
+                      设为电池无限制
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </>
@@ -1347,6 +1417,14 @@ export function ChatSettingsModal({
                 </button>
               </div>
             )}
+            <div className="chat-divider">
+              <UpdateSettingsSection
+                onFoundRelease={(rel) => {
+                  onClose();
+                  onFoundRelease?.(rel);
+                }}
+              />
+            </div>
           </>
         )}
         {confirm && (

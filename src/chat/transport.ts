@@ -1,5 +1,5 @@
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
-import { hasNativeStreamHttp, NativeStreamError, nativeStreamRequest } from "./native-stream";
+import { acquireNativeKeepAlive, hasNativeStreamHttp, NativeStreamError, nativeStreamRequest } from "./native-stream";
 
 export interface WireRequest {
   url: string;
@@ -86,19 +86,25 @@ export async function request(
     if (nativeStream) {
       res = await nativeStreamRequest(r, signal);
     } else if (native && !r.stream) {
-      const nativeRes = await abortable(
-        CapacitorHttp.request({
-          url: r.url,
-          method: r.method,
-          headers: r.headers,
-          data: r.body,
-          responseType: r.responseType === "bytes" ? "arraybuffer" : "text",
-          connectTimeout: 20000,
-          readTimeout: 600000,
-          disableRedirects: true,
-        }),
-        signal,
-      );
+      const release = acquireNativeKeepAlive("正在等待服务响应");
+      let nativeRes;
+      try {
+        nativeRes = await abortable(
+          CapacitorHttp.request({
+            url: r.url,
+            method: r.method,
+            headers: r.headers,
+            data: r.body,
+            responseType: r.responseType === "bytes" ? "arraybuffer" : "text",
+            connectTimeout: 20000,
+            readTimeout: 600000,
+            disableRedirects: true,
+          }),
+          signal,
+        );
+      } finally {
+        release();
+      }
       // Capacitor Android returns successful non-JSON arraybuffer responses as Base64.
       const binary = r.responseType === "bytes" && nativeRes.status >= 200 && nativeRes.status < 300 &&
         !new Headers(nativeRes.headers).get("content-type")?.includes("application/json");

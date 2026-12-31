@@ -3,7 +3,7 @@ import type { ImageParams, ImagePrompt } from "./protocol";
 
 export type SavedImage = {
   id: string; scope: string; created: number; blob: Blob; input: ImagePrompt; params: ImageParams;
-  iteration?: { round:number; total:number; note?:string };
+  iteration?: { round:number; total:number; note?:string; goal?:string };
 };
 
 function db() {

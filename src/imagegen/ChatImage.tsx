@@ -1,8 +1,9 @@
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { ImageIcon } from "lucide-react";
 import { ChatDialog } from "../chat/ChatDialog";
+import type { ContextMessage } from "../chat/context-policy";
 import { activeModel } from "../chat/model-library";
-import type { Provider } from "../chat/types";
+import type { ContextDigest, Provider } from "../chat/types";
 import { ImagePreview } from "./ImagePreview";
 import { chatImagePrompt, promptLimit, resolveGuidance, withArtistPreset, type Guidance, type ImagePrompt } from "./protocol";
 import { PresetSelect, useStudio } from "./ImageStudio";
@@ -10,14 +11,73 @@ import { GuidanceFields } from "./GuidanceFields";
 import type { SavedImage } from "./store";
 import { useImages } from "./use-images";
 
+const REVIEW_DRAFTS_KEY = "nai5-image-review-drafts-v1";
+type ReviewDraft = { goal: string; rounds?: number };
+const reviewDraftCache = new Map<string, ReviewDraft>();
+
+function readAllReviewDrafts(): Record<string, ReviewDraft> {
+  try {
+    const raw = localStorage.getItem(REVIEW_DRAFTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadReviewDraft(scope: string): ReviewDraft {
+  const cached = reviewDraftCache.get(scope);
+  if (cached) return cached;
+  const stored = readAllReviewDrafts()[scope];
+  if (stored && typeof stored.goal === "string") {
+    const draft = { goal: stored.goal, ...(typeof stored.rounds === "number" ? { rounds: stored.rounds } : {}) };
+    reviewDraftCache.set(scope, draft);
+    return draft;
+  }
+  return { goal: "" };
+}
+
+function saveReviewDraft(scope: string, draft: ReviewDraft) {
+  if (!draft.goal && draft.rounds === undefined) {
+    clearReviewDraft(scope);
+    return;
+  }
+  reviewDraftCache.set(scope, draft);
+  try {
+    const all = readAllReviewDrafts();
+    all[scope] = draft;
+    const keys = Object.keys(all);
+    while (keys.length > 40) delete all[keys.shift()!];
+    localStorage.setItem(REVIEW_DRAFTS_KEY, JSON.stringify(all));
+  } catch { /* ignore quota errors */ }
+}
+
+function clearReviewDraft(scope: string) {
+  reviewDraftCache.delete(scope);
+  try {
+    const all = readAllReviewDrafts();
+    if (scope in all) {
+      delete all[scope];
+      localStorage.setItem(REVIEW_DRAFTS_KEY, JSON.stringify(all));
+    }
+  } catch { /* ignore */ }
+}
+
 export interface ChatImages {
   provider?: Provider;
   scope: string; enabled: boolean; onAttach: (image: SavedImage) => void; openSettings: () => void;
   question: string; claimAuto: () => boolean;
   previousCast?: ImagePrompt["characters"];
+  history?: ContextMessage[];
+  digest?: ContextDigest;
+  onImageUpdate?: (image: SavedImage) => void;
   usePrompt: (text: string, scope: string, options?: ChatPromptOptions) => void;
 }
-export type ChatPromptOptions = Omit<ImagePrompt, "prompt"> & { presetId?: string; rounds?:number; goal?:string };
+export type ChatPromptOptions = Omit<ImagePrompt, "prompt"> & {
+  presetId?: string; rounds?: number; goal?: string;
+  history?: ContextMessage[]; digest?: ContextDigest;
+};
 
 function usePreset(initial?: string) {
   const { settings, choices } = useStudio();
@@ -29,8 +89,14 @@ function usePreset(initial?: string) {
   return { select, settings, id, apply: (input: ImagePrompt) => withArtistPreset(input, id, choices) };
 }
 
-function useChatJob(scope:string, provider:Provider | undefined, goal:string, initial?:number) {
-  const job = useImages(scope);
+function useChatJob(
+  scope: string,
+  provider: Provider | undefined,
+  goal: string,
+  initial?: number,
+  extra?: { context?: ContextMessage[]; digest?: ContextDigest; onSaved?: (image: SavedImage) => void },
+) {
+  const job = useImages(scope, extra?.onSaved);
   const {settings} = useStudio();
   const [override, setRounds] = useState(initial);
   const rounds = override ?? (settings.goalMode ? settings.goalRounds : settings.rounds);
@@ -40,8 +106,29 @@ function useChatJob(scope:string, provider:Provider | undefined, goal:string, in
   const start = (prompt?:ImagePrompt,current?:SavedImage,goalOverride?:string,roundsOverride?:number) => {
     if (!prompt || disabled) return;
     const total = roundsOverride ?? rounds;
+    const existingHistory = job.items
+      .slice()
+      .reverse()
+      .map((item, idx) => ({
+        round: item.iteration?.round ?? idx + 1,
+        goal: item.iteration?.goal,
+        note: item.iteration?.note,
+        prompt: item.input.prompt,
+        negative: item.params.negative,
+      }));
     const series = (goalMode || total>1 || current) && provider
-      ? {provider, goal:goalOverride || goal || prompt.prompt, rounds:total, timeoutSec:settings.goalTimeoutSec, start:current} : undefined;
+      ? {
+          provider,
+          goal: goalOverride?.trim() || goal || prompt.prompt,
+          originalGoal: goal || prompt.prompt,
+          rounds: total,
+          timeoutSec: settings.goalTimeoutSec,
+          start: current,
+          context: extra?.context,
+          digest: extra?.digest,
+          roundHistory: existingHistory,
+        }
+      : undefined;
     void job.run(prompt, undefined, series);
   };
   const select = <div className="iteration-options">
@@ -53,46 +140,120 @@ function useChatJob(scope:string, provider:Provider | undefined, goal:string, in
       "请切到支持视觉的聊天模型，或改为单张。"}</small>}
   </div>;
   const [review,setReview] = useState<SavedImage | null>(null);
-  const [reviewGoal,setReviewGoal] = useState("");
-  const [reviewRounds,setReviewRounds] = useState(rounds);
+  const [reviewGoal,setReviewGoal] = useState(() => loadReviewDraft(scope).goal);
+  const [reviewRounds,setReviewRounds] = useState<number>(() => loadReviewDraft(scope).rounds ?? rounds);
+  useEffect(() => {
+    const draft = loadReviewDraft(scope);
+    setReviewGoal(draft.goal);
+    setReviewRounds(draft.rounds ?? rounds);
+  }, [scope]);
+  const updateReviewGoal = (value: string) => {
+    setReviewGoal(value);
+    saveReviewDraft(scope, { goal: value, rounds: reviewRounds });
+  };
+  const updateReviewRounds = (value: number) => {
+    setReviewRounds(value);
+    saveReviewDraft(scope, { goal: reviewGoal, rounds: value });
+  };
   const again = job.image && canReview && <button disabled={!!job.pending}
     title="把选中图片和提示词发给当前视觉模型，再生成所选轮数，可能消耗额度"
-    onClick={()=>{setReview(job.image!);setReviewGoal("");setReviewRounds(rounds)}}>从此图再改 {rounds} 轮</button>;
-  return {job,rounds,disabled,start,select,again,review,setReview,reviewGoal,setReviewGoal,reviewRounds,setReviewRounds};
+    onClick={() => {
+      const draft = loadReviewDraft(scope);
+      setReviewGoal(draft.goal);
+      setReviewRounds(draft.rounds ?? rounds);
+      setReview(job.image!);
+    }}>从此图再改 {rounds} 轮</button>;
+  const reviewDialog = review && <ChatDialog title="输入本轮改图要求" onClose={() => setReview(null)}>
+    <div className="image-prompt-dialog">
+      <label>这轮要改什么<textarea aria-label="本轮改图要求" rows={5} autoFocus
+        placeholder="例如：人物脸部更成熟，保留服装和角色顺序；背景改成雨夜；减少雾气和过曝"
+        value={reviewGoal} onChange={e => updateReviewGoal(e.target.value)}/></label>
+      <label>最多迭代轮数<select aria-label="改图迭代轮数" value={reviewRounds}
+        onChange={e => updateReviewRounds(+e.target.value)}>
+        {[1,2,3,4,5,6].map(n => <option key={n} value={n}>{n} 轮</option>)}
+      </select></label>
+      <small>视觉模型会结合当前对话上下文和前面几轮记录检查这张图，逐轮调整正向和负面提示词；退出弹窗会保留草稿，留空则按原目标继续优化。</small>
+      <div className="generation-actions">
+        <button className="image-primary" disabled={!!job.pending}
+          onClick={() => {
+            const currentGoal = reviewGoal;
+            const currentRounds = reviewRounds;
+            clearReviewDraft(scope);
+            setReviewGoal("");
+            setReview(null);
+            start(review.input, review, currentGoal, currentRounds);
+          }}>开始看图改图</button>
+        {reviewGoal && <button type="button" onClick={() => { clearReviewDraft(scope); setReviewGoal(""); }}>清空草稿</button>}
+      </div>
+    </div>
+  </ChatDialog>;
+  return {job,rounds,disabled,start,select,again,reviewDialog};
 }
 
 export function ChatImageCard({ scope, text, controls, complete, note }: {
   scope: string; text: string; controls: ChatImages; complete: boolean; note?: string;
 }) {
-  const {job,rounds,disabled,start,select,again,review,setReview,reviewGoal,setReviewGoal,reviewRounds,setReviewRounds} = useChatJob(scope,controls.provider,controls.question);
+  const {job,rounds,disabled,start,select,again,reviewDialog} = useChatJob(
+    scope,
+    controls.provider,
+    controls.question,
+    undefined,
+    { context: controls.history, digest: controls.digest, onSaved: controls.onImageUpdate },
+  );
   const preset = usePreset();
   const [automatic, markAuto] = useState(false);
-  let input: ImagePrompt | undefined, prepared: ImagePrompt | undefined, error: string | undefined;
+  let initialInput: ImagePrompt | undefined, initialPrepared: ImagePrompt | undefined, error: string | undefined;
   let guidance: Guidance | undefined;
+  let inheritedCast = false;
   try {
-    input = chatImagePrompt(text, controls.question);
-    if (!input.characters && controls.previousCast) input.characters = controls.previousCast;
-    if (preset.settings.provider === "novelai") guidance = resolveGuidance(preset.settings.novelai, input);
-    prepared = preset.apply(input);
+    initialInput = chatImagePrompt(text, controls.question);
+    if (!initialInput.characters && controls.previousCast) {
+      initialInput.characters = controls.previousCast;
+      inheritedCast = true;
+    }
+    initialPrepared = preset.apply(initialInput);
   }
   catch (e) { error = (e as Error).message; }
+  const latest = job.items[0];
+  const viewed = job.image ?? latest;
+  const currentIdx = viewed ? job.items.findIndex((x) => x.id === viewed.id) : -1;
+  const viewingOlder = currentIdx > 0;
+  const activeInput: ImagePrompt | undefined = job.pending
+    ?? (viewed ? { ...viewed.input, negative: viewed.params.negative ?? viewed.input.negative } : undefined)
+    ?? initialInput;
+  let activePrepared: ImagePrompt | undefined;
+  try {
+    if (activeInput) {
+      if (preset.settings.provider === "novelai") guidance = resolveGuidance(preset.settings.novelai, activeInput);
+      activePrepared = preset.apply(activeInput);
+    }
+  } catch (e) { error = (e as Error).message; }
+  const hasUpdatedPrompt = !!viewed && !!initialInput && (
+    viewed.input.prompt !== (initialPrepared?.prompt ?? initialInput.prompt) ||
+    (viewed.params.negative ?? "") !== (initialInput.negative ?? "") ||
+    job.items.length > 1 ||
+    !!viewed.iteration?.note
+  );
   useLayoutEffect(() => {
-    if (!complete || !prepared || !controls.claimAuto()) return;
+    if (!complete || !initialPrepared || !controls.claimAuto()) return;
     markAuto(true);
-    start(prepared);
+    start(initialPrepared);
   }, [scope]);
   return <section className="chat-image-card" aria-label="生图卡片">
     <header><ImageIcon size={18}/> <strong>{automatic ? "自动生图" : "生图请求"}</strong>
-      {input?.characters && <small>{input.characters.length} 个角色</small>}
+      {hasUpdatedPrompt && <small>{viewingOlder
+        ? `第 ${job.items.length - currentIdx} / ${job.items.length} 轮`
+        : `最新提示词${job.items.length > 1 ? ` · 第 ${job.items.length} 轮` : ""}`}</small>}
+      {activeInput?.characters && <small>{activeInput.characters.length} 个角色</small>}
       <button onClick={controls.openSettings}>生图设置</button>
     </header>
     {note && <small className="chat-guidance">{note}</small>}
-    {controls.previousCast && input?.characters === controls.previousCast &&
+    {inheritedCast && activeInput?.characters?.length &&
       <small className="chat-guidance">已沿用上轮角色提示词</small>}
-    {input && <p className="chat-image-prompt">{input.prompt}</p>}
-    {input?.negative !== undefined && <small className="chat-guidance">负面：{input.negative || "不使用"}</small>}
-    {input?.characters && <div className="chat-characters">
-      {input.characters.map((c, i) => <div key={i}>
+    {activeInput && <p className="chat-image-prompt">{activeInput.prompt}</p>}
+    {activeInput?.negative !== undefined && <small className="chat-guidance">负面：{activeInput.negative || "不使用"}</small>}
+    {activeInput?.characters && <div className="chat-characters">
+      {activeInput.characters.map((c, i) => <div key={i}>
         <span>角色 {i+1}</span>
         <div>{c.prompt}{c.negative && <small>排除：{c.negative}</small>}</div>
       </div>)}
@@ -102,27 +263,14 @@ export function ChatImageCard({ scope, text, controls, complete, note }: {
     {controls.enabled && guidance && <small className="chat-guidance">{guidance.steps} 步 · 引导 {guidance.cfg} · 缩放 {guidance.cfgRescale}</small>}
     {controls.enabled && select}
     {controls.enabled && <div className="generation-actions">
-      <button className="image-primary" disabled={!prepared || disabled}
-        onClick={()=>start(prepared)}>{rounds>1 ? "开始迭代" : job.image ? "再次生成" : "一键生成"}</button>
-      <button disabled={!!job.pending} onClick={() => controls.usePrompt(input?.prompt ?? text, scope + ":edit",
-        { ...input, presetId: preset.id, rounds, goal:controls.question })}>编辑提示词再生成</button>
+      <button className="image-primary" disabled={!activePrepared || disabled}
+        onClick={()=>start(activePrepared)}>{rounds>1 ? "开始迭代" : job.image ? "再次生成" : "一键生成"}</button>
+      <button disabled={!!job.pending} onClick={() => controls.usePrompt(activeInput?.prompt ?? text, scope + ":edit",
+        { ...activeInput, presetId: preset.id, rounds, goal:controls.question, history: controls.history, digest: controls.digest })}>编辑提示词再生成</button>
     </div>}
     {!controls.enabled && <small>开启输入栏的「生图工具」后可生成新图。</small>}
     <ImagePreview job={job} compact onAttach={controls.onAttach} openSettings={controls.openSettings} refine={controls.enabled && again}/>
-    {review && <ChatDialog title="输入本轮改图要求" onClose={()=>setReview(null)}>
-      <div className="image-prompt-dialog">
-        <label>这轮要改什么<textarea aria-label="本轮改图要求" rows={5} autoFocus
-          placeholder="例如：人物脸部更成熟，保留服装和角色顺序；背景改成雨夜；减少雾气和过曝"
-          value={reviewGoal} onChange={e=>setReviewGoal(e.target.value)}/></label>
-        <label>最多迭代轮数<select aria-label="改图迭代轮数" value={reviewRounds}
-          onChange={e=>setReviewRounds(+e.target.value)}>
-          {[1,2,3,4,5,6].map(n=><option key={n} value={n}>{n} 轮</option>)}
-        </select></label>
-        <small>视觉模型会按这段要求检查当前图片，逐轮调整正向和负面提示词；留空则按原目标继续优化。</small>
-        <div className="generation-actions"><button className="image-primary" disabled={!!job.pending}
-          onClick={()=>{start(review.input,review,reviewGoal,reviewRounds);setReview(null)}}>开始看图改图</button></div>
-      </div>
-    </ChatDialog>}
+    {reviewDialog}
   </section>;
 }
 
@@ -132,8 +280,8 @@ export function PromptImageDialog({ initial, scope, options, close, onAttach, pr
 }) {
   const [text, setText] = useState(initial);
   const [characters, setCharacters] = useState(options?.characters);
-  const { presetId, rounds, goal, ...overrides } = options ?? {};
-  const {job,disabled,start,select,again} = useChatJob(scope, provider, goal ?? text, rounds);
+  const { presetId, rounds, goal, history, digest, ...overrides } = options ?? {};
+  const {job,disabled,start,select,again,reviewDialog} = useChatJob(scope, provider, goal ?? text, rounds, { context: history, digest });
   const preset = usePreset(presetId);
   const [negative, setNegative] = useState(overrides.negative ?? preset.settings[preset.settings.provider].negative);
   const [values, setValues] = useState<Guidance>(() => {
@@ -164,5 +312,6 @@ export function PromptImageDialog({ initial, scope, options, close, onAttach, pr
         }}>生成图片</button></div>
       <ImagePreview compact job={job} refine={again} onAttach={image => { onAttach(image); close(); }}/>
     </div>
+    {reviewDialog}
   </ChatDialog>;
 }

@@ -4,8 +4,10 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   CirclePlus,
   Clipboard,
   Copy,
@@ -17,6 +19,8 @@ import {
   MessageSquare,
   MessagesSquare,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Paperclip,
   Pencil,
   Plus,
@@ -69,8 +73,18 @@ import { SendModeSelect, sendModeHint, shortSendMode } from "./SendModeSelect";
 import { capacity, historyReceipt, planContext } from "./context-policy";
 import { CapacityButton } from "./ContextSettings";
 import { formatBytes, PreviousResponseLost, RequestSizeError } from "./transport";
+import {
+  acquireNativeKeepAlive,
+  getNativeKeepAliveStatus,
+  NativeStreamError,
+  openNativeBatterySettings,
+  requestNativeNotifications,
+  type NativeKeepAliveStatus,
+} from "./native-stream";
 import { matchingResponse, responseCacheKey } from "./response-continuation";
 import { sessionSystem } from "./session-features";
+import { defaultChatChrome, type ChatChromeState } from "./chrome";
+import type { ReleaseInfo } from "../update-check";
 import type { ResponseCheckpoint } from "./response-continuation";
 import { CHAT_KEY, loadChat } from "./storage";
 import {
@@ -102,7 +116,7 @@ function loadComposeHeight(): number | null {
     const raw = localStorage.getItem(COMPOSE_HEIGHT_KEY);
     if (!raw) return null;
     const n = Number(raw);
-    return Number.isFinite(n) && n >= 124 ? Math.round(n) : null;
+    return Number.isFinite(n) && n >= 96 ? Math.round(n) : null;
   } catch {
     return null;
   }
@@ -151,10 +165,16 @@ export function ChatWorkspace({
   output,
   visible,
   syncRef,
+  chrome = defaultChatChrome,
+  onChangeChrome,
+  onFoundRelease,
 }: {
   output: RollerOutput;
   visible: boolean;
   syncRef?: Ref<SyncChatHandle>;
+  chrome?: ChatChromeState;
+  onChangeChrome?: (partial: Partial<ChatChromeState>) => void;
+  onFoundRelease?: (release: ReleaseInfo) => void;
 }) {
   const [loaded] = useState(loadChat);
   const studio = useStudio();
@@ -194,6 +214,7 @@ export function ChatWorkspace({
     } | null>(null),
     [err, setErr] = useState(""),
     [recovery, setRecovery] = useState<"search" | "size-history" | "size-current" | null>(null);
+  const [keepAliveStatus, setKeepAliveStatus] = useState<NativeKeepAliveStatus | null>(null);
   const [composeHeight, setComposeHeight] = useState<number | null>(
     loadComposeHeight,
   );
@@ -227,8 +248,9 @@ export function ChatWorkspace({
   const previewHistory = useMemo(()=> draft.trim() || entry.files.length || nodes.at(-1)?.role !== "user"
     ? [...nodes, { role:"user" as const, text:draft.trim(), attachments:entry.files.map(a=>a.file) }]
     : nodes, [nodes,draft,entry.files]);
-  const usage = useMemo(()=>provider && planContext(provider,previewHistory,previewSystem,sendMode,branch.digest).after.tokens,
+  const previewPlan = useMemo(()=>provider ? planContext(provider,previewHistory,previewSystem,sendMode,branch.digest) : undefined,
     [provider,previewHistory,previewSystem,sendMode,branch.digest]);
+  const usage = previewPlan?.after.tokens;
   const supportsVision = !!provider && !!activeModel(provider)?.vision;
   const visionBlocked = !supportsVision && needsVision(draftFiles);
   const editVisionBlocked =
@@ -362,11 +384,12 @@ export function ChatWorkspace({
     }
   }, [composeHeight]);
   function clampComposeHeight(raw: number) {
+    const minH = chrome.toolsCollapsed ? 96 : 120;
     const maxH = Math.max(
       220,
       Math.floor((mainRef.current?.clientHeight || 680) * 0.68),
     );
-    return Math.round(Math.max(124, Math.min(maxH, raw)));
+    return Math.round(Math.max(minH, Math.min(maxH, raw)));
   }
   function startComposeResize(e: React.PointerEvent<HTMLDivElement>) {
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -393,6 +416,7 @@ export function ChatWorkspace({
   const clear = () => {
     setErr("");
     setRecovery(null);
+    setKeepAliveStatus(null);
     setUndo(null);
     setNotice("");
     stick.current = true;
@@ -444,8 +468,10 @@ export function ChatWorkspace({
     }
     const c = new AbortController();
     ctrl.current = c;
+    const releaseKeepAlive = acquireNativeKeepAlive("正在后台接收 AI 回复");
     setErr("");
     setRecovery(null);
+    setKeepAliveStatus(null);
     setLive("");
     setLiveSummary(null);
     stick.current = true;
@@ -603,8 +629,16 @@ export function ChatWorkspace({
         if (stage === "search") setRecovery("search");
         else if (e instanceof RequestSizeError)
           setRecovery(usedHistory ? "size-history" : "size-current");
+        else if (e instanceof NativeStreamError) {
+          void getNativeKeepAliveStatus().then((st) => {
+            if (st && (!st.notificationsGranted || !st.ignoringBatteryOptimizations)) {
+              setKeepAliveStatus(st);
+            }
+          });
+        }
       }
     } finally {
+      releaseKeepAlive();
       ctrl.current = null;
       setModelStarted(null);
       setPhase("");
@@ -741,7 +775,20 @@ export function ChatWorkspace({
           <MessagesSquare size={18} />
           会话
         </h2>
-        <span className="chat-count">{s.sessions.length}</span>
+        <div className="chat-rail-head-actions">
+          <span className="chat-count">{s.sessions.length}</span>
+          {onChangeChrome && (
+            <button
+              type="button"
+              className="icon-button chat-rail-collapse"
+              title="收起侧栏"
+              aria-label="收起侧栏"
+              onClick={() => onChangeChrome({ railCollapsed: true })}
+            >
+              <PanelLeftClose size={16} />
+            </button>
+          )}
+        </div>
       </div>
       <button className="chat-new" disabled={busy} onClick={addSession}>
         <Plus size={16} />
@@ -927,6 +974,33 @@ export function ChatWorkspace({
               scope: "chat:" + active.id + ":" + n.id, enabled: imageTool, provider,
               question: n.parentId ? active.nodes[n.parentId]?.text ?? "" : "",
               previousCast: n.keepPreviousCast ? priorImageCast(nodes, i - 2) : undefined,
+              history: nodes.slice(0, i + 1),
+              digest: branch.digest,
+              onImageUpdate: (saved) => {
+                update((state) => ({
+                  ...state,
+                  sessions: state.sessions.map((session) => {
+                    if (session.id !== active.id || !session.nodes[n.id]) return session;
+                    return {
+                      ...session,
+                      nodes: {
+                        ...session.nodes,
+                        [n.id]: {
+                          ...session.nodes[n.id],
+                          revisedImage: {
+                            prompt: saved.input.prompt,
+                            negative: saved.params.negative ?? saved.input.negative,
+                            characters: saved.input.characters,
+                            note: saved.iteration?.note,
+                            round: saved.iteration?.round,
+                            total: saved.iteration?.total,
+                          },
+                        },
+                      },
+                    };
+                  }),
+                }));
+              },
               claimAuto: () => claimImage(n.id),
               onAttach: image => void attachImage(image), openSettings: () => openSettings("image"),
               usePrompt: useImagePrompt,
@@ -1037,11 +1111,20 @@ export function ChatWorkspace({
   const summaryOnly =
     last?.role === "assistant" && last.interrupted && !last.text && !!last.reasoningSummary;
   const awaitingReply = last?.role === "user" || summaryOnly;
+  const topCollapsed = chrome.topCollapsed;
+  const railCollapsed = chrome.railCollapsed;
+  const composeCollapsed = chrome.composeCollapsed;
+  const toolsCollapsed = chrome.toolsCollapsed;
+  const hasActiveTools = imageTool || s.searchOn;
   return (
-    <main className="chat-shell" hidden={!visible} aria-label="AI 聊天工作台">
+    <main
+      className={"chat-shell" + (railCollapsed ? " rail-collapsed" : "")}
+      hidden={!visible}
+      aria-label="AI 聊天工作台"
+    >
       <aside className="chat-rail">{rail()}</aside>
       <section className="chat-main" ref={mainRef}>
-        <header className="chat-header">
+        <header className={"chat-header" + (topCollapsed ? " is-collapsed" : "")}>
           <div className="chat-mobile">
             <IconBtn
               label="会话与分支"
@@ -1050,6 +1133,15 @@ export function ChatWorkspace({
               disabled={busy}
             />
           </div>
+          {onChangeChrome && (
+            <div className="chat-desktop-rail-toggle">
+              <IconBtn
+                label={railCollapsed ? "展开侧栏" : "收起侧栏"}
+                icon={railCollapsed ? PanelLeftOpen : PanelLeftClose}
+                onClick={() => onChangeChrome({ railCollapsed: !railCollapsed })}
+              />
+            </div>
+          )}
           <div className="chat-head-label">
             <h2>{active.name}</h2>
             <span>
@@ -1058,26 +1150,49 @@ export function ChatWorkspace({
             </span>
           </div>
           <div className="chat-tools">
-            {provider && usage !== undefined && <CapacityButton tokens={usage} limit={capacity(provider)}
-              disabled={busy} open={()=>openSettings("context")}/>}
-            <button
-              className="chat-quick"
-              disabled={busy}
-              onClick={() => openSettings("prompt")}
-            >
-              <BookOpen size={16} />
-              <span>提示词</span>
-            </button>
-            <button
-              className="chat-quick"
-              aria-label="聊天设置"
-              title="聊天设置"
-              disabled={busy}
-              onClick={() => openSettings("model")}
-            >
-              <Settings2 size={17} />
-              <span>设置</span>
-            </button>
+            {!topCollapsed && (
+              <>
+                {provider && usage !== undefined && (
+                  <CapacityButton
+                    tokens={usage}
+                    limit={capacity(provider)}
+                    omitted={previewPlan?.omitted}
+                    disabled={busy}
+                    open={() => openSettings("context")}
+                  />
+                )}
+                <button
+                  className="chat-quick"
+                  disabled={busy}
+                  onClick={() => openSettings("prompt")}
+                >
+                  <BookOpen size={16} />
+                  <span>提示词</span>
+                </button>
+                <button
+                  className="chat-quick chat-settings-btn"
+                  aria-label="聊天设置"
+                  title="聊天设置"
+                  disabled={busy}
+                  onClick={() => openSettings("model")}
+                >
+                  <Settings2 size={17} />
+                  <span>设置</span>
+                </button>
+              </>
+            )}
+            {onChangeChrome && (
+              <button
+                type="button"
+                className="chat-quick chat-chrome-toggle"
+                aria-label={topCollapsed ? "展开顶栏" : "收起顶栏"}
+                title={topCollapsed ? "展开顶栏" : "收起顶栏，扩大阅读区"}
+                aria-expanded={!topCollapsed}
+                onClick={() => onChangeChrome({ topCollapsed: !topCollapsed })}
+              >
+                {topCollapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+              </button>
+            )}
           </div>
         </header>
         <div
@@ -1152,7 +1267,8 @@ export function ChatWorkspace({
         <div
           className={
             "chat-compose" +
-            (composeHeight !== null ? " custom-height" : "") +
+            (composeCollapsed ? " is-collapsed" : "") +
+            (!composeCollapsed && composeHeight !== null ? " custom-height" : "") +
             (dropActive ? " chat-drop-active" : "")
           }
           ref={composeRef}
@@ -1172,14 +1288,63 @@ export function ChatWorkspace({
             if (!e.dataTransfer.types.includes("Files")) return;
             e.preventDefault();
             setDropActive(false);
+            if (composeCollapsed) onChangeChrome?.({ composeCollapsed: false });
             void addFiles(Array.from(e.dataTransfer.files));
           }}
           style={
-            composeHeight !== null
+            !composeCollapsed && composeHeight !== null
               ? { height: composeHeight + "px" }
               : undefined
           }
         >
+          {composeCollapsed ? (
+            <div className="chat-compose-collapsed-bar">
+              <button
+                type="button"
+                className="chat-compose-expand"
+                aria-label="展开输入区"
+                onClick={() => {
+                  onChangeChrome?.({ composeCollapsed: false });
+                  requestAnimationFrame(() => composer.current?.focus());
+                }}
+              >
+                <ChevronUp size={16} />
+                <span>
+                  {err
+                    ? err
+                    : draft.trim()
+                      ? "草稿：" + draft.trim()
+                      : entry.files.length
+                        ? `已选 ${entry.files.length} 个附件 · 点击展开输入`
+                        : "点击展开输入区…"}
+                </span>
+              </button>
+              {busy ? (
+                <button
+                  type="button"
+                  className="chat-send"
+                  onClick={() => ctrl.current?.abort()}
+                >
+                  <Square size={14} />
+                  停止
+                </button>
+              ) : (
+                awaitingReply && (
+                  <button
+                    type="button"
+                    className="chat-quick"
+                    onClick={() => {
+                      if (summaryOnly) regenerate(last);
+                      else void answer(active, { search: s.searchOn, onlyCurrent: recovery === "size-current" });
+                    }}
+                  >
+                    {err || summaryOnly ? "重试" : "生成"}
+                  </button>
+                )
+              )}
+            </div>
+          ) : (
+          <>
           <div
             className="chat-compose-handle"
             role="separator"
@@ -1267,8 +1432,49 @@ export function ChatWorkspace({
                     编辑本条
                   </button>
                 )}
+                {!busy && keepAliveStatus && !keepAliveStatus.notificationsGranted && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void requestNativeNotifications().then((next) => {
+                        if (next) setKeepAliveStatus(next);
+                      })
+                    }
+                  >
+                    允许通知保活
+                  </button>
+                )}
+                {!busy && keepAliveStatus && !keepAliveStatus.ignoringBatteryOptimizations && (
+                  <button
+                    type="button"
+                    onClick={() => void openNativeBatterySettings()}
+                  >
+                    关闭电池优化
+                  </button>
+                )}
               </div>
             )}
+            {canContinue && !busy && (
+              <div className="chat-events chat-continue-note">
+                <span role="status">已启用「仅传回复 ID 续接」，若追问忘上文可关闭</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!provider) return;
+                    update((state) => ({
+                      ...state,
+                      providers: state.providers.map((item) =>
+                        item.id === provider.id ? configureModel(item, { continueResponses: false }) : item,
+                      ),
+                    }));
+                    setNotice("已切换为从本机发送完整历史上下文");
+                  }}
+                >
+                  切回本地历史
+                </button>
+              </div>
+            )}
+            {!toolsCollapsed && (
             <div className="chat-compose-tools">
               <div className="chat-image-tool">
                 <button type="button" className="chat-chip" aria-label="生图工具" aria-pressed={imageTool} disabled={busy}
@@ -1342,6 +1548,7 @@ export function ChatWorkspace({
                 />
               )}
             </div>
+            )}
             {s.searchOn && s.customQuery && (
               <input
                 className="chat-query"
@@ -1403,7 +1610,7 @@ export function ChatWorkspace({
                   aria-label="聊天消息"
                   ref={composer}
                   placeholder="输入消息…"
-                  rows={2}
+                  rows={1}
                   disabled={saving.current}
                   value={draft}
                   onPaste={(e) => {
@@ -1427,6 +1634,36 @@ export function ChatWorkspace({
                     }
                   }}
                 />
+                {onChangeChrome && (
+                  <div className="chat-writing-actions">
+                    <button
+                      type="button"
+                      className={
+                        "chat-compose-mini" +
+                        (toolsCollapsed && hasActiveTools ? " has-active" : "")
+                      }
+                      aria-label={toolsCollapsed ? "展开工具栏" : "收起工具栏"}
+                      title={
+                        toolsCollapsed
+                          ? "展开工具栏（生图 / 画师串 / 上下文 / 检索）"
+                          : "收起工具栏"
+                      }
+                      aria-expanded={!toolsCollapsed}
+                      onClick={() => onChangeChrome({ toolsCollapsed: !toolsCollapsed })}
+                    >
+                      <SlidersHorizontal size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-compose-mini"
+                      aria-label="收起输入区"
+                      title="收起输入区，扩大阅读区"
+                      onClick={() => onChangeChrome({ composeCollapsed: true })}
+                    >
+                      <ChevronDown size={16} />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1527,6 +1764,8 @@ export function ChatWorkspace({
               </button>
             )}
           </div>
+          </>
+          )}
         </div>
       </section>
       {drawer && (
@@ -1543,6 +1782,7 @@ export function ChatWorkspace({
           contextHistory={previewHistory}
           contextSystem={previewSystem}
           raw={loaded.raw}
+          onFoundRelease={onFoundRelease}
           update={(f) => {
             clear();
             update(f);

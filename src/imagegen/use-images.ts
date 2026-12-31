@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { generateImage, imageSettingsKey, loadImageSettings, type ImagePrompt, type ImageSettings } from "./protocol";
 import { recentImages, removeImage, saveImage, type SavedImage } from "./store";
 import { activeModel } from "../chat/model-library";
-import { reviewImage, type Iteration } from "./iteration";
+import { acquireNativeKeepAlive } from "../chat/native-stream";
+import { reviewImage, type Iteration, type IterationRound } from "./iteration";
 
-export function useImages(scope: string) {
+export function useImages(scope: string, onSaved?: (image: SavedImage) => void) {
   const [limit, setLimit] = useState(8);
   const [items, setItems] = useState<SavedImage[]>([]);
   const [picked, pick] = useState("");
@@ -16,6 +17,8 @@ export function useImages(scope: string) {
   const [finish, setFinish] = useState("");
   const job = useRef<AbortController | null>(null);
   const mounted = useRef(false);
+  const savedCallback = useRef(onSaved);
+  savedCallback.current = onSaved;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -27,7 +30,12 @@ export function useImages(scope: string) {
   useEffect(() => {
     let active = true;
     void recentImages(scope, limit + 1).then(records => {
-      if (active) setItems(records);
+      if (active) {
+        setItems(prev => {
+          const byId = new Map(prev.map(x => [x.id, x]));
+          return records.map(r => byId.get(r.id) ?? r);
+        });
+      }
     }, () => {
       if (active) setError("无法读取本机图片库，请检查浏览器是否允许本地存储。");
     });
@@ -37,16 +45,17 @@ export function useImages(scope: string) {
     if (job.current) return;
     const controller = new AbortController();
     job.current = controller;
+    const releaseKeepAlive = acquireNativeKeepAlive(series ? "正在看图迭代生图" : "正在生成图片");
     setError("");
     setFinish("");
     setLast(input);
     setPending(input);
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    const timeoutSec = series?.timeoutSec ?? 300;
     const begin = (label:string) => {
       clearTimeout(deadline);
       setStage(label);
-      const seconds = series?.timeoutSec ?? 300;
-      deadline = setTimeout(()=>controller.abort("deadline"), seconds * 1000);
+      deadline = setTimeout(()=>controller.abort("deadline"), timeoutSec * 1000);
     };
     try {
       if (!settings && !localStorage.getItem(imageSettingsKey)) throw new Error("请先保存生图设置。");
@@ -56,13 +65,23 @@ export function useImages(scope: string) {
       if (series && !activeModel(series.provider)?.vision)
         throw new Error("看图迭代需要视觉模型，请开启「支持视觉」或改成单张。");
       let previous = series?.start;
+      const roundHistory: IterationRound[] = [...(series?.roundHistory ?? [])];
+      if (previous && !roundHistory.length) {
+        roundHistory.push({
+          round: previous.iteration?.round ?? 1,
+          goal: previous.iteration?.goal,
+          note: previous.iteration?.note,
+          prompt: previous.input.prompt,
+          negative: previous.params.negative,
+        });
+      }
       for (let round=1; round<=total; round++) {
         controller.signal.throwIfAborted();
         let note: string | undefined;
         if (series && previous) {
           setLast(undefined);
           begin("正在看图调词 · " + round + " / " + total);
-          const result = await reviewImage(series,previous,controller.signal);
+          const result = await reviewImage({ ...series, roundHistory }, previous, controller.signal);
           controller.signal.throwIfAborted();
           if (!result.next) { setFinish("已结束 · " + result.note); return; }
           input = result.next;
@@ -74,16 +93,25 @@ export function useImages(scope: string) {
         const result = await generateImage(profile,input,controller.signal);
         controller.signal.throwIfAborted();
         const image: SavedImage = { ...result, input, id: crypto.randomUUID(), scope, created: Date.now(),
-          ...(series ? {iteration:{round,total,note}} : {}) };
+          ...(series ? {iteration:{round,total,note, ...(series.goal && series.goal !== input.prompt ? {goal:series.goal} : {})}} : {}) };
         await saveImage(image);
         setItems(xs => [image, ...xs.filter(x=>x.id!==image.id)]);
         pick(image.id);
         refresh(n => n + 1);
+        savedCallback.current?.(image);
         previous = image;
+        roundHistory.push({
+          round,
+          goal: series?.goal,
+          note,
+          prompt: image.input.prompt,
+          negative: image.params.negative,
+        });
       }
       if (series) setFinish("已完成 " + total + " 轮生成");
     } catch (e) {
-      if (controller.signal.reason === "deadline") setError("本轮等待超过 5 分钟，已停止。请检查服务状态后重试。");
+      if (controller.signal.reason === "deadline")
+        setError("本轮等待超过 " + (timeoutSec >= 60 && timeoutSec % 60 === 0 ? (timeoutSec / 60) + " 分钟" : timeoutSec + " 秒") + "，已停止。请检查服务状态后重试。");
       else if (controller.signal.aborted) setFinish("已停止，已生成的图片仍可查看。");
       else if (!controller.signal.aborted)
         setError(e instanceof DOMException && e.name === "QuotaExceededError"
@@ -91,6 +119,7 @@ export function useImages(scope: string) {
           : e instanceof Error ? e.message : "生图失败。");
     } finally {
       clearTimeout(deadline);
+      releaseKeepAlive();
       job.current = null;
       setStage("");
       setPending(undefined);

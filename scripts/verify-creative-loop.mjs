@@ -42,12 +42,12 @@ try {
           f.summaries.push(user);
           content="编号青桦09。目标：月下山峦，保留两位乐手；排除水印，构图留白。";
         } else if (Array.isArray(user)) {
-          f.reviews.push(user);
+          f.reviews.push({ messages: body.messages, user });
           if (f.mode==="delay") await new Promise((_,reject)=>options.signal.addEventListener("abort",()=>reject(new DOMException("stopped","AbortError"))));
           const first = f.reviews.length===1;
           content=JSON.stringify(f.mode==="done"?{done:true,note:"画面已符合要求"}:{
             note:first?"背景偏灰，压暗天空":"山脊不够清楚，增强轮廓",
-            prompt:first?"blue dusk, mountains":"deep blue night, sharp ridges",negative:first?"haze, text":"low contrast, watermark",
+            prompt:first?"watercolor, blue dusk, mountains":"watercolor, watercolor, deep blue night, sharp ridges",negative:first?"haze, text":"low contrast, watermark",
             model:"must-not-use",steps:49,rounds:999,
           });
         } else f.turns.push(body.messages);
@@ -109,25 +109,37 @@ try {
     assert(history.includes("编号青桦09") && history.includes("月亮在上方") && !history.includes("山峦和松林"));
     assert.equal(f.images.length,3);
     assert.equal(f.reviews.length,2);
-    for (let i=0;i<2;i++) assert.equal(f.reviews[i].find(x=>x.type==="image_url").image_url.url,images[i]);
+    for (let i=0;i<2;i++) {
+      assert.equal(f.reviews[i].user.find(x=>x.type==="image_url").image_url.url,images[i]);
+      assert(JSON.stringify(f.reviews[i].messages).includes("编号青桦09"), "看图改图必须携带对话上下文");
+    }
     assert.equal(f.images[1].input,"watercolor, blue dusk, mountains");
     assert.equal(f.images[2].input,"watercolor, deep blue night, sharp ridges");
     assert.equal(f.images[2].parameters.negative_prompt,"low contrast, watermark");
     assert.equal(f.images[2].parameters.steps,28);
     assert.equal(f.images[2].parameters.v4_prompt.caption.char_captions.length,2);
     assert.equal(await card.locator(".generation-history img").count(),3);
+    assert((await card.locator(".chat-image-prompt").innerText()).includes("deep blue night, sharp ridges"), "生图卡片应更新为最新改图提示词");
     assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem("nai5-image-settings-v1")).novelai.negative),"local negative");
     await card.locator(".generation-image").scrollIntoViewIfNeeded();
     await shot("rounds");
+    await button(card,"上一轮").click();
+    assert((await card.locator(".chat-image-prompt").innerText()).includes("blue dusk, mountains"), "切换到上一轮应显示该轮提示词");
+    await button(card,"回到最新").click();
+    assert((await card.locator(".chat-image-prompt").innerText()).includes("deep blue night, sharp ridges"));
     await card.locator(".generation-history button").last().click();
     await p.evaluate(()=>{window.fixture.mode="done";});
     await button(card,"从此图再改 3 轮").click();
     const requestDialog = p.getByRole("dialog",{name:"输入本轮改图要求"});
+    await requestDialog.getByLabel("本轮改图要求").fill("未提交草稿：保留山脉轮廓");
+    await button(requestDialog,"关闭弹窗").click();
+    await button(card,"从此图再改 3 轮").click();
+    assert.equal(await requestDialog.getByLabel("本轮改图要求").inputValue(),"未提交草稿：保留山脉轮廓","退出改图弹窗应保留已输入草稿");
     await requestDialog.getByLabel("本轮改图要求").fill("把天空改成更深的蓝色，减少雾气；负面词加入文字和水印。");
     await button(requestDialog,"开始看图改图").click();
     await card.getByText(/已结束/).waitFor();
     assert.equal(await p.evaluate(()=>window.fixture.images.length),3);
-    assert.equal(await p.evaluate(()=>window.fixture.reviews.at(-1).find(x=>x.type==="image_url").image_url.url),images[0]);
+    assert.equal(await p.evaluate(()=>window.fixture.reviews.at(-1).user.find(x=>x.type==="image_url").image_url.url),images[0]);
     await p.evaluate(()=>{window.fixture.mode="delay";});
     await button(card,"从此图再改 3 轮").click();
     await p.getByRole("dialog",{name:"输入本轮改图要求"}).getByLabel("本轮改图要求").fill("提高轮廓对比度。");
