@@ -394,6 +394,7 @@ export default function App() {
     });
   };
   useEffect(() => {
+    if (window.location.protocol === "file:") return;
     const prefs = loadUpdatePrefs();
     if (!prefs.autoPrompt) return;
     const now = Date.now();
