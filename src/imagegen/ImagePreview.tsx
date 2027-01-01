@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, Download, ImageIcon, RotateCw, Trash2 } from "lucide-react";
+import { ArrowDownToLine, Check, ChevronLeft, ChevronRight, Copy, Download, ImageIcon, RotateCw, Trash2 } from "lucide-react";
 import { copyTextToClipboard } from "../browser-io";
 import { ImageViewer } from "./ImageViewer";
+import { ImageTagInspector } from "./ImageTagInspector";
 import { imageName, hasNativeImageSave, saveNativeImage, type SavedImage } from "./store";
 import type { ImageJob } from "./use-images";
 
@@ -25,9 +26,24 @@ function Thumbnail({ image, index, current, choose }: { image: SavedImage; index
   </button>;
 }
 
-export function ImagePreview({ job, onAttach, openSettings, compact = false, refine }: {
+export function ImagePreview({
+  job,
+  onAttach,
+  openSettings,
+  compact = false,
+  refine,
+  onImportSubject,
+  onAppendSubject,
+  onImportArtists,
+}: {
   refine?: ReactNode;
-  job: ImageJob; onAttach?: (image: SavedImage) => void; openSettings?: () => void; compact?: boolean;
+  job: ImageJob;
+  onAttach?: (image: SavedImage) => void;
+  openSettings?: () => void;
+  compact?: boolean;
+  onImportSubject?: (text: string) => void;
+  onAppendSubject?: (text: string) => void;
+  onImportArtists?: (text: string) => void;
 }) {
   const { image, items, pending, error, last, run, redraw, remove, stop, pick, more } = job;
   const url = useBlobUrl(image?.blob);
@@ -66,6 +82,13 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false, ref
     </>
     : <a className="image-download" href={url} download={imageName(image)}><Download size={15}/> 下载</a>);
   return <div className={"generation-preview" + (compact ? " compact" : "")}>
+    {!compact && onImportSubject && (
+      <ImageTagInspector
+        onImportSubject={onImportSubject}
+        onAppendSubject={onAppendSubject}
+        onImportArtists={onImportArtists}
+      />
+    )}
     {pending && <div className="generation-status"><p role="status"><span className="generation-spinner"/> {job.stage}</p><button onClick={stop}>{job.stage.includes(" / ") ? "停止迭代" : "停止等待"}</button></div>}
     {job.finish && <small role="status">{job.finish}</small>}
     {pending?.artists && <p className="generation-artists">{pending.artists}</p>}
@@ -121,6 +144,12 @@ export function ImagePreview({ job, onAttach, openSettings, compact = false, ref
             {copiedPrompt ? <Check size={14}/> : <Copy size={14}/>}
             {copiedPrompt ? "已复制本轮提示词" : "复制本轮提示词"}
           </button>
+          {onImportSubject && (
+            <button type="button" onClick={() => onImportSubject(image.input.prompt)}>
+              <ArrowDownToLine size={14}/>
+              导入到主体提示词
+            </button>
+          )}
         </div>
         <p>{image.input.prompt}</p>
         {image.input.characters?.map((c,i) => <p key={i}>角色 {i+1}：{c.prompt}{c.negative && <>（排除：{c.negative}）</>}</p>)}

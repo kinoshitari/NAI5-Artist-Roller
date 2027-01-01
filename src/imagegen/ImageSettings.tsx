@@ -7,7 +7,7 @@ import { PresetSelect, useStudio } from "./ImageStudio";
 import { defaults, promptLimit, withArtistPreset, type ImageProfile, type ImageProvider, type ImageSettings, type ImageToolMode } from "./protocol";
 import { useImages } from "./use-images";
 
-export function ImageSettingsPanel() {
+export function ImageSettingsPanel({ onOpenNotebook }: { onOpenNotebook?: () => void } = {}) {
   const studio = useStudio();
   const [settings, update] = useState(studio.settings);
   const [mode, setMode] = useState(studio.mode);
@@ -82,6 +82,9 @@ export function ImageSettingsPanel() {
           const item = { id: "custom:" + uid(), name: "自建画师串 " + (presets.length + 1), text: selected?.text ?? studio.sources[0].text };
           change({ presets: [...presets, item], artistPreset: item.id });
         }}><Plus size={15}/>新建预设</button>
+        {onOpenNotebook && (
+          <button type="button" onClick={onOpenNotebook}>画师串笔记本</button>
+        )}
         {custom && <button type="button" aria-label="删除画师串预设" title="删除画师串预设，保存后生效"
           onClick={() => change({ artistPreset: "", presets: presets.filter(p => p !== custom) })}><Trash2 size={16}/></button>}
       </div>
@@ -93,7 +96,7 @@ export function ImageSettingsPanel() {
           presets: presets.map(p => p === custom ? { ...p, text: e.target.value } : p),
         })}/></label>
       </> : selected && <p className="image-preset-text">{selected.text}</p>}
-      <small>聊天和测试生图会把所选画师串放在提示词开头。调配台使用编辑框中的内容。</small>
+      <small>此处画师串预设与「画师串笔记本」完全同步，聊天和测试生图会把所选预设放在提示词开头。</small>
     </div>
     <div className="image-setting-test" ref={testArea}>
       <label>测试提示词<textarea aria-label="测试提示词" rows={2} value={testPrompt} maxLength={promptLimit}

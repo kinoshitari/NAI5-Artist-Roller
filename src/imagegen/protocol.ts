@@ -7,7 +7,13 @@ export type ImageProfile = {
   baseUrl: string; model: string; apiKey: string; size: string; negative: string;
   format: "auto" | "b64_json" | "url"; steps: number; cfg: number; cfgRescale: number;
 };
-export type ArtistPreset = { id: string; name: string; text: string };
+export type ArtistPreset = {
+  id: string;
+  name: string;
+  text: string;
+  note?: string;
+  updatedAt?: number;
+};
 export type ImageToolMode = "off" | "on" | "auto";
 export type ImageSettings = {
   provider: ImageProvider; testPrompt: string; artistPreset: string; presets: ArtistPreset[];
@@ -45,8 +51,24 @@ export function loadImageSettings(): ImageSettings {
       openai: read("openai"), novelai: read("novelai"),
       testPrompt: typeof saved.testPrompt === "string" ? saved.testPrompt : defaults.testPrompt,
       artistPreset: typeof saved.artistPreset === "string" ? saved.artistPreset : "",
-      presets: Array.isArray(saved.presets) ? saved.presets.filter((p: ArtistPreset) =>
-        typeof p?.id === "string" && typeof p.name === "string" && typeof p.text === "string") : [],
+      presets: Array.isArray(saved.presets)
+        ? saved.presets
+            .filter(
+              (p: ArtistPreset) =>
+                typeof p?.id === "string" &&
+                typeof p.name === "string" &&
+                typeof p.text === "string",
+            )
+            .map((p: ArtistPreset) => ({
+              id: p.id,
+              name: p.name,
+              text: p.text,
+              ...(typeof p.note === "string" && p.note ? { note: p.note } : {}),
+              ...(typeof p.updatedAt === "number" && Number.isFinite(p.updatedAt)
+                ? { updatedAt: p.updatedAt }
+                : {}),
+            }))
+        : [],
     };
   } catch { return defaults; }
 }
@@ -279,14 +301,15 @@ export function stripArtistPrefix(subject: string, artists?: string): string {
   const presetTags = splitPromptTags(prefix);
   const presetNorms = new Set(presetTags.map(normalizeTag).filter(Boolean));
   const presetArtists = new Set(presetTags.flatMap(artistNamesIn));
-  const kept = splitPromptTags(rest).filter((tag) => {
+  const restTags = splitPromptTags(rest);
+  const kept = restTags.filter((tag) => {
     const norm = normalizeTag(tag);
     if (!norm || presetNorms.has(norm)) return false;
     const names = artistNamesIn(tag);
     if (names.length && names.every((name) => presetArtists.has(name))) return false;
     return true;
   });
-  return kept.join(", ");
+  return kept.length === restTags.length ? rest : kept.join(", ");
 }
 
 // Place the preset once at the start of a comma-separated prompt, stripping

@@ -264,7 +264,7 @@ try {
     await imageReady(p,".studio-image-result .generation-image img");
     assert.notEqual(await p.evaluate(k=>JSON.parse(localStorage.getItem(k)).result.seed,studioKey),before);
     const request = calls.findLast(x=>x.url==="/v1/images/generations");
-    assert(request.data.prompt.endsWith(", 月与海，单色极简插画"));
+    assert(request.data.prompt.endsWith(", 月与海, 单色极简插画"));
     assert.equal(request.auth,"Bearer fixture-image-only");
     const exactArtists = await p.locator(".generation-artists").textContent();
     assert(request.data.prompt.startsWith(exactArtists + ", "));

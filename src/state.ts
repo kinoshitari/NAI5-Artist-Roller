@@ -1,4 +1,6 @@
 import rawArtists from "../data/artists.v5.top1000.json";
+import rawTags900 from "../data/artists.tags.top900.json";
+import rawYandere2000 from "../data/artists.yandere.top2000.json";
 import source from "../data/source.json";
 import { configKey, defaults, newSeed, roll } from "./engine";
 import { chosenPreset, outputs } from "./presets";
@@ -6,15 +8,52 @@ import { validateBackup } from "./imports";
 import { requestTextDownload } from "./browser-io";
 import type { AppState, Artist, HistoryEntry, Result } from "./types";
 export const builtin: Artist[] = rawArtists;
+export const builtinTags900: Artist[] = rawTags900 as Artist[];
+export const builtinYandere2000: Artist[] = rawYandere2000 as Artist[];
+export const BUILTIN_POOL_IDS = [
+  "top100",
+  "top300",
+  "top1000",
+  "tags900",
+  "yandere2000",
+] as const;
+export const builtinExtras: Artist[] = (() => {
+  const seenId = new Set(builtin.map((a) => a.id));
+  const seenTag = new Set(builtin.map((a) => a.tag.trim().toLowerCase()));
+  const extras: Artist[] = [];
+  for (const list of [builtinTags900, builtinYandere2000]) {
+    for (const a of list) {
+      const norm = a.tag.trim().toLowerCase();
+      if (seenId.has(a.id) || seenTag.has(norm)) continue;
+      seenId.add(a.id);
+      seenTag.add(norm);
+      extras.push(a);
+    }
+  }
+  return extras;
+})();
+export const builtinCatalog: Artist[] = [...builtin, ...builtinExtras];
 export const provenance = source;
 export const STORAGE_KEY = "nai5-artist-roller-v1";
 export function catalog(s: AppState) {
-  return [...builtin, ...s.importedArtists];
+  if (!s.importedArtists.length) return builtinCatalog;
+  const seenId = new Set(builtinCatalog.map((a) => a.id));
+  const seenTag = new Set(builtinCatalog.map((a) => a.tag.trim().toLowerCase()));
+  const uniqueImported = s.importedArtists.filter((a) => {
+    const norm = a.tag.trim().toLowerCase();
+    if (seenId.has(a.id) || seenTag.has(norm)) return false;
+    seenId.add(a.id);
+    seenTag.add(norm);
+    return true;
+  });
+  return [...builtinCatalog, ...uniqueImported];
 }
 export function members(s: AppState): Artist[] {
   if (s.poolId === "top100") return builtin.slice(0, 100);
   if (s.poolId === "top300") return builtin.slice(0, 300);
   if (s.poolId === "top1000") return builtin;
+  if (s.poolId === "tags900") return builtinTags900;
+  if (s.poolId === "yandere2000") return builtinYandere2000;
   const ids = new Set(
     s.poolId === "favorites"
       ? s.favorites
@@ -95,7 +134,7 @@ export function loadState() {
   try {
     raw = localStorage.getItem(STORAGE_KEY);
     return {
-      state: raw ? validateBackup(JSON.parse(raw), builtin) : initialState(),
+      state: raw ? validateBackup(JSON.parse(raw), builtin, builtinExtras) : initialState(),
       error: "",
       raw: null,
     };
@@ -122,6 +161,8 @@ export function restoreHistory(s: AppState, h: HistoryEntry): AppState {
       "top100",
       "top300",
       "top1000",
+      "tags900",
+      "yandere2000",
       "favorites",
       ...s.pools.map((p) => p.id),
     ].includes(poolId)

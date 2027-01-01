@@ -1265,9 +1265,92 @@ body.resizing-row * {
   min-height: 100px;
   padding: 10px 12px;
   font-size: 15px;
-  line-height: 1.68;
+  line-height: 1.85;
   resize: vertical;
 }
+.prompt-format-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.prompt-format-btn,
+.format-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  padding: 3px 8px;
+}
+.prompt-highlight-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 100px;
+}
+.prompt-highlight-backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--field);
+  border: 1px solid transparent;
+  box-sizing: border-box;
+}
+.prompt-highlight-content {
+  box-sizing: border-box;
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.85;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  color: var(--text);
+  will-change: transform;
+}
+.prompt-highlight-shell textarea {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text);
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.prompt-highlight-shell textarea::placeholder {
+  color: var(--dim);
+  -webkit-text-fill-color: var(--dim);
+  opacity: 0.8;
+}
+.prompt-highlight-shell textarea::selection {
+  background: rgba(96, 165, 250, 0.32);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+/* Prompt weighting syntax colors (RimWorld / Dark defaults) */
+.ptok-brace,
+.ptok-bracket,
+.ptok-numeric {
+  color: var(--text);
+  border-radius: 5px;
+  padding-block: 1px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+/* Brace weighting { ... }: soft red pill, deeper with each nesting level */
+.ptok-brace-1 { background: rgba(248, 113, 113, 0.20); }
+.ptok-brace-2 { background: rgba(239, 68, 68, 0.35); }
+.ptok-brace-3 { background: rgba(220, 38, 38, 0.52); }
+.ptok-brace-4 { background: rgba(185, 28, 28, 0.72); }
+/* Bracket de-weighting [ ... ]: soft blue pill, deeper with each nesting level */
+.ptok-bracket-1 { background: rgba(96, 165, 250, 0.20); }
+.ptok-bracket-2 { background: rgba(59, 130, 246, 0.36); }
+.ptok-bracket-3 { background: rgba(37, 99, 235, 0.54); }
+.ptok-bracket-4 { background: rgba(29, 78, 216, 0.74); }
+/* Numeric weights 1.2::...:: / (tag:1.2): unified soft warm yellow pill */
+.ptok-numeric { background: rgba(250, 204, 21, 0.22); }
 .prompt-drag-handle {
   height: 14px;
   flex: none;

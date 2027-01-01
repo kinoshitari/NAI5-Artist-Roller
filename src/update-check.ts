@@ -10,7 +10,7 @@ export const AUTO_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 export const APP_VERSION =
   typeof __NAI5_APP_VERSION__ !== "undefined" && __NAI5_APP_VERSION__
     ? __NAI5_APP_VERSION__
-    : "1.9.4";
+    : "1.9.5";
 
 export interface ReleaseInfo {
   version: string;

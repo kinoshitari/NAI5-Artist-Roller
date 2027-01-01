@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   Archive,
+  BookMarked,
   QrCode,
   MessagesSquare,
   LayoutDashboard,
@@ -16,9 +17,11 @@ import {
   Redo2,
   RotateCcw,
   RefreshCw,
+  Save,
   Search,
   Settings2,
   SlidersHorizontal,
+  Sparkles,
   Star,
   X,
 } from "lucide-react";
@@ -91,6 +94,21 @@ import { useIncomingInvite } from "./sync/open-invite";
 import { localPort } from "./sync/local";
 import { WebAppTools } from "./WebAppTools";
 import { UpdateDialog, UpdateSettingsSection } from "./UpdateDialog";
+import { PromptNotebookDialog, type NotebookTab } from "./PromptNotebook";
+import { PromptHighlightEditor } from "./PromptHighlightEditor";
+import {
+  formatPromptText,
+  loadAutoFormatPreference,
+  normalizeChinesePunctuation,
+  saveAutoFormatPreference,
+} from "./prompt-format";
+import {
+  appendPromptText,
+  loadSubjectNotebook,
+  saveSubjectNotebook,
+  upsertNoteEntry,
+  type PromptNoteEntry,
+} from "./prompt-notebook";
 import {
   AUTO_CHECK_COOLDOWN_MS,
   fetchLatestRelease,
@@ -103,6 +121,10 @@ import { loadChatChrome, saveChatChrome, type ChatChromeState } from "./chat/chr
 import { addTagsToPool, editResultArtist } from "./manual-artists";
 import {
   builtin,
+  BUILTIN_POOL_IDS,
+  builtinExtras,
+  builtinTags900,
+  builtinYandere2000,
   candidates,
   catalog,
   download as requestDownload,
@@ -355,6 +377,11 @@ export default function App() {
   const [theme, setTheme] = useTheme();
   const [resultView, setResultView] = useState<"artists" | "image">("artists");
   const [imageSettings, setImageSettings] = useState(false);
+  const [notebookTab, setNotebookTab] = useState<NotebookTab | null>(null);
+  const [subjectNotes, setSubjectNotes] = useState<PromptNoteEntry[]>(loadSubjectNotebook);
+  const [autoFormat, setAutoFormat] = useState<boolean>(loadAutoFormatPreference);
+  const promptDirtyRef = useRef(false);
+  const pendingPasteFormatRef = useRef(false);
   const imageJob = useImages("studio");
   const [chatOpen, setChatOpen] = useState(false), [chatMounted, setChatMounted] = useState(false);
   const [chatChrome, setChatChrome] = useState<ChatChromeState>(loadChatChrome);
@@ -1000,7 +1027,7 @@ export default function App() {
     try {
       const text = await file.text();
       if (backup) {
-        setPendingBackup(validateBackup(JSON.parse(text), builtin));
+        setPendingBackup(validateBackup(JSON.parse(text), builtin, builtinExtras));
         setActionError("");
         return;
       }
@@ -1044,9 +1071,70 @@ export default function App() {
         ? "前300"
         : state.poolId === "top1000"
           ? "前1000"
-          : state.poolId === "favorites"
-            ? "个人收藏"
-            : (currentCustom?.name ?? "画师池");
+          : state.poolId === "tags900"
+            ? "TAGs 前900"
+            : state.poolId === "yandere2000"
+              ? "Yande.re 2000"
+              : state.poolId === "favorites"
+                ? "个人收藏"
+                : (currentCustom?.name ?? "画师池");
+  const persistSubjectNotes = (next: PromptNoteEntry[]) => {
+    saveSubjectNotebook(next);
+    setSubjectNotes(next);
+  };
+  const saveSubjectNote = (input: { id?: string; name: string; text: string; note?: string }) => {
+    const { list } = upsertNoteEntry(subjectNotes, input, "subj:", "主体提示词");
+    persistSubjectNotes(list);
+  };
+  const deleteSubjectNote = (id: string) => {
+    persistSubjectNotes(subjectNotes.filter((item) => item.id !== id));
+  };
+  const importToSubject = (text: string) => {
+    editor.change(text, false, "subject");
+    setOutputTab("subject");
+    setNotice("已导入到主体提示词框");
+  };
+  const appendToSubject = (text: string) => {
+    editor.change(appendPromptText(editor.subject, text), false, "subject");
+    setOutputTab("subject");
+    setNotice("已追加到主体提示词框");
+  };
+  const importToArtists = (text: string) => {
+    editor.change(text, false, "artists");
+    if (outputTab === "subject") setOutputTab("artists");
+    setNotice("已导入到画师串框");
+  };
+  const appendToArtists = (text: string) => {
+    editor.change(appendPromptText(out.artists, text), false, "artists");
+    if (outputTab === "subject") setOutputTab("artists");
+    setNotice("已追加到画师串框");
+  };
+  const toggleAutoFormat = () => {
+    setAutoFormat((prev) => {
+      const next = !prev;
+      saveAutoFormatPreference(next);
+      setNotice(next ? "已开启自动整理（转英文符号、清空格、去重）" : "已关闭自动整理");
+      return next;
+    });
+  };
+  const formatCurrentPrompt = () => {
+    promptDirtyRef.current = false;
+    const res = formatPromptText(editor.value);
+    if (!res.changed) {
+      setNotice("当前内容已整洁，无需整理");
+      return;
+    }
+    editor.change(res.text, false);
+    const parts: string[] = [];
+    if (res.removedDuplicates) parts.push(`清除 ${res.removedDuplicates} 条重复`);
+    if (res.convertedPunctuation) parts.push("中文符号转英文");
+    if (res.trimmedSpaces) parts.push("清理空格");
+    setNotice(`已整理：${parts.join("、") || "已规范格式"}`);
+  };
+  useEffect(() => {
+    promptDirtyRef.current = false;
+    pendingPasteFormatRef.current = false;
+  }, [outputTab]);
   const tieredTotalPreview = useMemo(() => {
     const vals = [s.tierCounts.main, s.tierCounts.support, s.tierCounts.accent];
     if (vals.every((v) => /^\d+$/.test(v.trim())))
@@ -1116,7 +1204,45 @@ export default function App() {
           </>}
         </nav>
       </header>
-      {imageSettings && <ChatDialog title="生图设置" onClose={() => setImageSettings(false)}><div className="chat-settings-body"><ImageSettingsPanel/></div></ChatDialog>}
+      {imageSettings && (
+        <ChatDialog title="生图设置" onClose={() => setImageSettings(false)}>
+          <div className="chat-settings-body">
+            <ImageSettingsPanel
+              onOpenNotebook={() => {
+                setImageSettings(false);
+                setNotebookTab("artists");
+              }}
+            />
+          </div>
+        </ChatDialog>
+      )}
+      {notebookTab && (
+        <PromptNotebookDialog
+          initialTab={notebookTab}
+          currentArtists={out.artists}
+          currentSubject={editor.subject}
+          artistPresets={studio.settings.presets}
+          favoriteArtists={studio.favorites}
+          defaultArtistPresetId={studio.settings.artistPreset}
+          subjectNotes={subjectNotes}
+          onSaveArtistPreset={(input) => {
+            studio.upsertArtistPreset(input);
+          }}
+          onDeleteArtistPreset={(id) => {
+            studio.removeArtistPreset(id);
+          }}
+          onSetDefaultArtistPreset={(id) => {
+            studio.setDefaultArtistPreset(id);
+          }}
+          onSaveSubjectNote={saveSubjectNote}
+          onDeleteSubjectNote={deleteSubjectNote}
+          onApplyArtists={importToArtists}
+          onAppendArtists={appendToArtists}
+          onApplySubject={importToSubject}
+          onAppendSubject={appendToSubject}
+          onClose={() => setNotebookTab(null)}
+        />
+      )}
       {syncInvite !== null && <SyncDialog key={syncInvite} initial={syncInvite} port={syncPort} close={()=>setSyncInvite(null)}/>}
       {updatePrompt && (
         <UpdateDialog
@@ -1250,11 +1376,20 @@ export default function App() {
               ]}
               onChange={selectPool}
             />
+            <Segments
+              label="扩展内置画师池"
+              value={state.poolId}
+              options={[
+                ["tags900", `TAGs 前900`],
+                ["yandere2000", `Yande.re 2000`],
+              ]}
+              onChange={selectPool}
+            />
             <div className="pool-select-row">
               <select
                 aria-label="收藏或自建画师池"
                 value={
-                  ["top100", "top300", "top1000"].includes(state.poolId)
+                  (BUILTIN_POOL_IDS as readonly string[]).includes(state.poolId)
                     ? ""
                     : state.poolId
                 }
@@ -1824,14 +1959,126 @@ export default function App() {
               {outputTab !== "subject" && <button className="icon-button" disabled={!editor.edit} onClick={editor.reset}
                 aria-label="还原抽取文本" title="还原抽取文本"><RotateCcw size={16}/></button>}
             </div>
-            {outputTab === "subject" ?
-              <button className="text-button" onClick={() => copy(editor.subject)} disabled={!editor.subject}>复制主体</button>
-              : <PresetSelect manage choices={studio.savedPresets}
-                label="套用画师串预设" value="" empty="套用预设" onChange={id => {
-                  const choice = studio.choices.find(x => x.id === id);
-                  if (choice) editor.change(choice.text, false, "artists");
-                  else if (id === "new") setImageSettings(true);
-                }}/>}
+            <div className="prompt-format-tools" role="group" aria-label="提示词整理">
+              <button
+                type="button"
+                className="prompt-format-btn"
+                aria-label="整理提示词"
+                title="一键整理：清除重复串、清理多余空格、中文符号转英文"
+                disabled={!editor.value.trim()}
+                onClick={formatCurrentPrompt}
+              >
+                <Sparkles size={14} />
+                <span>整理</span>
+              </button>
+              <button
+                type="button"
+                className="format-auto-toggle"
+                aria-pressed={autoFormat}
+                title="开启后，输入、粘贴或离开编辑框时自动将中文符号转为英文、清理多余空格并去除重复串"
+                onClick={toggleAutoFormat}
+              >
+                自动整理
+              </button>
+            </div>
+            {outputTab === "subject" ? (
+              <div className="prompt-notebook-bar">
+                <select
+                  aria-label="套用主体提示词预设"
+                  value=""
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) return;
+                    if (val === "__open__") {
+                      setNotebookTab("subject");
+                      return;
+                    }
+                    const picked = subjectNotes.find((x) => x.id === val);
+                    if (picked) importToSubject(picked.text);
+                  }}
+                >
+                  <option value="">套用主体</option>
+                  {subjectNotes.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                  <option value="__open__">打开主体笔记本…</option>
+                </select>
+                <button
+                  type="button"
+                  className="notebook-trigger"
+                  aria-label="主体提示词笔记本"
+                  title="打开主体提示词笔记本，管理与一键导入"
+                  onClick={() => setNotebookTab("subject")}
+                >
+                  <BookMarked size={14} />
+                  <span>笔记本{subjectNotes.length ? ` (${subjectNotes.length})` : ""}</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="保存当前主体到笔记本"
+                  title="快速保存当前主体提示词到笔记本"
+                  disabled={!editor.subject.trim()}
+                  onClick={() => {
+                    try {
+                      saveSubjectNote({ name: "", text: editor.subject });
+                      setNotice("已保存当前主体到笔记本");
+                    } catch (e) {
+                      setActionError((e as Error).message);
+                    }
+                  }}
+                >
+                  <Save size={15} />
+                </button>
+                <button className="text-button" onClick={() => copy(editor.subject)} disabled={!editor.subject}>
+                  复制主体
+                </button>
+              </div>
+            ) : (
+              <div className="prompt-notebook-bar">
+                <PresetSelect
+                  manage
+                  choices={studio.savedPresets}
+                  label="套用画师串预设"
+                  value=""
+                  empty="套用预设"
+                  onChange={(id) => {
+                    const choice = studio.choices.find((x) => x.id === id);
+                    if (choice) editor.change(choice.text, false, "artists");
+                    else if (id === "new") setNotebookTab("artists");
+                  }}
+                />
+                <button
+                  type="button"
+                  className="notebook-trigger"
+                  aria-label="画师串笔记本"
+                  title="打开画师串笔记本（已整合生图预设）"
+                  onClick={() => setNotebookTab("artists")}
+                >
+                  <BookMarked size={14} />
+                  <span>笔记本{studio.settings.presets.length ? ` (${studio.settings.presets.length})` : ""}</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="保存当前画师串到笔记本"
+                  title="快速保存当前画师串到笔记本（同步生图预设）"
+                  disabled={!out.artists.trim()}
+                  onClick={() => {
+                    try {
+                      studio.upsertArtistPreset({ name: "", text: out.artists });
+                      setNotice("已保存当前画师串到笔记本");
+                    } catch (e) {
+                      setActionError((e as Error).message);
+                    }
+                  }}
+                >
+                  <Save size={15} />
+                </button>
+              </div>
+            )}
             {studio.settings.provider === "novelai" && <StudioGuidance/>}
           </div>
           <div className="prompt-stage">
@@ -1844,16 +2091,74 @@ export default function App() {
                   : undefined
               }
             >
-              <textarea
+              <PromptHighlightEditor
                 key={outputTab}
-                aria-label={outputTab === "subject" ? "主体提示词" : "提示词输出"}
+                ariaLabel={outputTab === "subject" ? "主体提示词" : "提示词输出"}
                 placeholder={outputTab === "subject" ? "描写主体、场景与光线。生图时，画师串在前，主体提示词在后。" : "在这里编辑或粘贴画师串"}
                 value={editor.value}
                 maxLength={outputTab === "subject" ? 10000 : 50000}
+                onPaste={() => {
+                  if (autoFormat) pendingPasteFormatRef.current = true;
+                }}
                 onChange={e => {
+                  const ta = e.currentTarget;
                   const input = e.nativeEvent as InputEvent;
-                  editor.change(e.target.value, input.isComposing || input.inputType === "insertCompositionText" ||
-                    (input.inputType === "insertText" && input.data?.length === 1) || input.inputType?.startsWith("deleteContent"));
+                  const isComposing = input.isComposing || input.inputType === "insertCompositionText";
+                  let nextValue = ta.value;
+                  const shouldCleanPaste = autoFormat && pendingPasteFormatRef.current;
+                  pendingPasteFormatRef.current = false;
+                  if (shouldCleanPaste) {
+                    const res = formatPromptText(nextValue);
+                    nextValue = res.text;
+                    if (res.changed) {
+                      const parts: string[] = [];
+                      if (res.removedDuplicates) parts.push(`去重 ${res.removedDuplicates} 项`);
+                      if (res.convertedPunctuation) parts.push("中文符号转英文");
+                      if (res.trimmedSpaces) parts.push("清理空格");
+                      if (parts.length) setNotice(`已自动整理：${parts.join("、")}`);
+                    }
+                  } else if (autoFormat && !isComposing) {
+                    const normalized = normalizeChinesePunctuation(nextValue);
+                    if (normalized !== nextValue) {
+                      const start = ta.selectionStart;
+                      const end = ta.selectionEnd;
+                      nextValue = normalized;
+                      requestAnimationFrame(() => {
+                        if (document.activeElement === ta && start !== null && end !== null) {
+                          ta.setSelectionRange(start, end);
+                        }
+                      });
+                    }
+                  }
+                  promptDirtyRef.current = !shouldCleanPaste;
+                  editor.change(
+                    nextValue,
+                    !shouldCleanPaste &&
+                      (isComposing ||
+                        (input.inputType === "insertText" && input.data?.length === 1) ||
+                        input.inputType?.startsWith("deleteContent")),
+                  );
+                }}
+                onCompositionEnd={e => {
+                  if (!autoFormat) return;
+                  const ta = e.currentTarget;
+                  const normalized = normalizeChinesePunctuation(ta.value);
+                  if (normalized !== ta.value) {
+                    const start = ta.selectionStart;
+                    const end = ta.selectionEnd;
+                    editor.change(normalized, true);
+                    requestAnimationFrame(() => {
+                      if (document.activeElement === ta && start !== null && end !== null) {
+                        ta.setSelectionRange(start, end);
+                      }
+                    });
+                  }
+                }}
+                onBlur={() => {
+                  if (!autoFormat || !promptDirtyRef.current) return;
+                  promptDirtyRef.current = false;
+                  const res = formatPromptText(editor.value);
+                  if (res.changed) editor.change(res.text, false);
                 }}
                 onKeyDown={e => {
                   const key = e.key.toLowerCase();
@@ -1861,7 +2166,6 @@ export default function App() {
                   e.preventDefault();
                   editor.move(key === "y" || e.shiftKey);
                 }}
-                spellCheck={false}
               />
             </div>
             <div
@@ -1954,7 +2258,13 @@ export default function App() {
             {imageJob.pending && resultView === "artists" && <span role="status">正在生图</span>}
           </div>
           {resultView === "image" ? <div className="studio-image-result">
-            <ImagePreview job={imageJob} openSettings={() => setImageSettings(true)}/>
+            <ImagePreview
+              job={imageJob}
+              openSettings={() => setImageSettings(true)}
+              onImportSubject={importToSubject}
+              onAppendSubject={appendToSubject}
+              onImportArtists={importToArtists}
+            />
           </div> : <>
           <div className="result-tools">
             <button onClick={() => openArtistEditor(null)}>添加画师</button>
@@ -2363,7 +2673,9 @@ export default function App() {
                 <dt>榜单</dt>
                 <dd>V5 收藏前1000 · TAGs 第三方榜单</dd>
                 <dt>实际内置</dt>
-                <dd>{builtin.length} 位 / 目标 1000 位</dd>
+                <dd>
+                  V5 榜单 {builtin.length} 位 · TAGs 前900（{builtinTags900.length} 位）· Yande.re 2000（{builtinYandere2000.length} 位）
+                </dd>
                 <dt>采集开始（UTC）</dt>
                 <dd>{provenance.collectionStartedAt}</dd>
                 <dt>采集结束（UTC）</dt>
@@ -2795,6 +3107,8 @@ export default function App() {
                   <option value="top100">前100</option>
                   <option value="top300">前300</option>
                   <option value="top1000">前1000</option>
+                  <option value="tags900">TAGs 前900</option>
+                  <option value="yandere2000">Yande.re 2000</option>
                   <option value="favorites">个人收藏</option>
                   {state.pools.map((p) => (
                     <option key={p.id} value={p.id}>

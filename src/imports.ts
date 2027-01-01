@@ -330,7 +330,11 @@ function editedPrompt(value: unknown) {
   const edit = object(value, "编辑稿");
   return { edit: { artists: string(edit.artists, "编辑画师串"), combined: string(edit.combined, "编辑组合串") } };
 }
-export function validateBackup(v: unknown, builtin: Artist[]): AppState {
+export function validateBackup(
+  v: unknown,
+  builtin: Artist[],
+  extraBuiltins: Artist[] = [],
+): AppState {
   const x = object(v, "备份");
   if (x.formatVersion !== 1) throw new Error("不支持此备份格式版本");
   let imported =
@@ -339,10 +343,19 @@ export function validateBackup(v: unknown, builtin: Artist[]): AppState {
       : validateArtists(x.importedArtists);
   const archived =
     x.catalogSnapshot === undefined ? [] : validateArtists(x.catalogSnapshot);
-  const knownIds = new Set([...builtin, ...imported].map((a) => a.id));
+  // Deduplicate legacy imported artists that were later promoted into extra builtin pools.
+  if (extraBuiltins.length) {
+    const extraIds = new Set(extraBuiltins.map((a) => a.id));
+    const extraTags = new Set(extraBuiltins.map((a) => a.tag.trim().toLowerCase()));
+    imported = imported.filter(
+      (a) => !extraIds.has(a.id) && !extraTags.has(a.tag.trim().toLowerCase()),
+    );
+  }
+  const baseCatalog = [...builtin, ...extraBuiltins];
+  const knownIds = new Set([...baseCatalog, ...imported].map((a) => a.id));
   // Dataset updates may remove a tag. Keep its archived metadata for saved pools and favorites.
   imported = [...imported, ...archived.filter((a) => !knownIds.has(a.id))];
-  const catalog = [...builtin, ...imported];
+  const catalog = [...baseCatalog, ...imported];
   validateArtists(catalog);
   const allIds = new Set(catalog.map((a) => a.id));
   const ids = (v: unknown, label: string) => {
@@ -370,7 +383,7 @@ export function validateBackup(v: unknown, builtin: Artist[]): AppState {
   if (
     new Set(pools.map((p) => p.id)).size !== pools.length ||
     pools.some((p) =>
-      ["top100", "top300", "top1000", "favorites"].includes(p.id),
+      ["top100", "top300", "top1000", "tags900", "yandere2000", "favorites"].includes(p.id),
     )
   )
     throw new Error("自建池 ID 重复或使用保留名称");
@@ -434,6 +447,8 @@ export function validateBackup(v: unknown, builtin: Artist[]): AppState {
       "top100",
       "top300",
       "top1000",
+      "tags900",
+      "yandere2000",
       "favorites",
       ...pools.map((p) => p.id),
     ].includes(poolId)

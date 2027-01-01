@@ -222,6 +222,9 @@ it("多轮改图不会重复叠加画师串，即使模型微调了空格、小�
   expect(r2.prompt.match(/artist:dkclaus/gi)?.length).toBe(1);
 
   expect(stripArtistPrefix("pink hair, ink, cat", "ink")).toBe("pink hair, cat");
+  expect(stripArtistPrefix("月与海，单色极简插画", "1.0::artist:a ::")).toBe("月与海，单色极简插画");
+  expect(composeRollPrompt("月与海，单色极简插画", { artists: "A", combined: "A, best quality" }).prompt)
+    .toBe("A, best quality, 月与海，单色极简插画");
 });
 
 it("看图改图携带对话上下文与历史轮次，并将画师前缀独立隔离不重复叠加", async () => {

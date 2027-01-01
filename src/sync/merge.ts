@@ -1,5 +1,5 @@
 import { mergeArtists, validateArtists, validateBackup } from "../imports";
-import { builtin, catalog } from "../state";
+import { builtin, builtinExtras, catalog } from "../state";
 import type { AppState, Artist, HistoryEntry } from "../types";
 import { sessionFiles } from "../chat/attachments";
 import { validateSessions } from "../chat/storage";
@@ -41,7 +41,7 @@ export function validateSnapshot(value: unknown, app: AppState): Snapshot {
   validateSessions(s.sessions);
   fileIndex(s.sessions);
   const artists = s.artists.length ? validateArtists(s.artists) : [];
-  const results = validateBackup({ ...app, catalogSnapshot: undefined, history: s.results }, builtin).history;
+  const results = validateBackup({ ...app, catalogSnapshot: undefined, history: s.results }, builtin, builtinExtras).history;
   return { kind: s.kind, version: 1, artists, results, sessions: s.sessions };
 }
 

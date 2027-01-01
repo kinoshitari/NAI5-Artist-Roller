@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from "react";
 import type { HistoryEntry } from "../types";
+import { upsertNoteEntry } from "../prompt-notebook";
 import {
   imageSettingsKey, imageToolKey, loadImageSettings, validateGuidance,
   type ArtistPreset, type ImageSettings, type ImageToolMode,
@@ -39,7 +40,44 @@ export function useStudioState(output: { artists: string; combined: string }, hi
     setSettings(next);
     if (mode !== nextMode) changeMode(nextMode);
   }
-  return { settings, mode, choices, sources, savedPresets: [...settings.presets, ...favorites], changeMode, save };
+  function persistSettings(next: ImageSettings) {
+    const data = JSON.stringify(next);
+    localStorage.setItem(imageSettingsKey, data);
+    if (localStorage.getItem(imageSettingsKey) !== data)
+      throw new Error("未能写入本机，请检查浏览器存储。");
+    setSettings(next);
+  }
+  function upsertArtistPreset(input: { id?: string; name: string; text: string; note?: string }) {
+    const { list, entry } = upsertNoteEntry(
+      settings.presets,
+      input,
+      "custom:",
+      "画师串预设",
+    );
+    persistSettings({ ...settings, presets: list });
+    return entry;
+  }
+  function removeArtistPreset(id: string) {
+    const nextPresets = settings.presets.filter((p) => p.id !== id);
+    const nextDefault = settings.artistPreset === id ? "" : settings.artistPreset;
+    persistSettings({ ...settings, presets: nextPresets, artistPreset: nextDefault });
+  }
+  function setDefaultArtistPreset(id: string) {
+    persistSettings({ ...settings, artistPreset: id });
+  }
+  return {
+    settings,
+    mode,
+    choices,
+    sources,
+    favorites,
+    savedPresets: [...settings.presets, ...favorites],
+    changeMode,
+    save,
+    upsertArtistPreset,
+    removeArtistPreset,
+    setDefaultArtistPreset,
+  };
 }
 
 export const ImageStudio = createContext<ReturnType<typeof useStudioState> | null>(null);

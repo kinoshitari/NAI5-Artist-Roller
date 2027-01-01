@@ -14,6 +14,62 @@ import { useImages } from "./use-images";
 const REVIEW_DRAFTS_KEY = "nai5-image-review-drafts-v1";
 type ReviewDraft = { goal: string; rounds?: number };
 const reviewDraftCache = new Map<string, ReviewDraft>();
+const CARD_EDITS_KEY = "nai5-chat-image-edits-v1";
+export type SavedCardEdit = {
+  prompt: string;
+  negative?: string;
+  characters?: ImagePrompt["characters"];
+  presetId?: string;
+  rounds?: number;
+  steps?: number;
+  cfg?: number;
+  cfgRescale?: number;
+  updatedAt: number;
+};
+const cardEditCache = new Map<string, SavedCardEdit>();
+
+function readAllCardEdits(): Record<string, SavedCardEdit> {
+  try {
+    const raw = localStorage.getItem(CARD_EDITS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadCardEdit(scope: string): SavedCardEdit | undefined {
+  if (cardEditCache.has(scope)) return cardEditCache.get(scope);
+  const stored = readAllCardEdits()[scope];
+  if (stored && typeof stored.prompt === "string") {
+    cardEditCache.set(scope, stored);
+    return stored;
+  }
+  return undefined;
+}
+
+function persistCardEdit(scope: string, edit: SavedCardEdit | undefined) {
+  if (!edit) {
+    cardEditCache.delete(scope);
+    try {
+      const all = readAllCardEdits();
+      if (scope in all) {
+        delete all[scope];
+        localStorage.setItem(CARD_EDITS_KEY, JSON.stringify(all));
+      }
+    } catch { /* ignore */ }
+    return;
+  }
+  cardEditCache.set(scope, edit);
+  try {
+    const all = readAllCardEdits();
+    all[scope] = edit;
+    const keys = Object.keys(all);
+    while (keys.length > 40) delete all[keys.shift()!];
+    localStorage.setItem(CARD_EDITS_KEY, JSON.stringify(all));
+  } catch { /* ignore */ }
+}
 
 function readAllReviewDrafts(): Record<string, ReviewDraft> {
   try {
@@ -77,6 +133,7 @@ export interface ChatImages {
 export type ChatPromptOptions = Omit<ImagePrompt, "prompt"> & {
   presetId?: string; rounds?: number; goal?: string;
   history?: ContextMessage[]; digest?: ContextDigest;
+  onSaveEdit?: (edit: Omit<SavedCardEdit, "updatedAt">) => void;
 };
 
 function usePreset(initial?: string) {
@@ -86,7 +143,7 @@ function usePreset(initial?: string) {
   const select = <label className="chat-image-preset">预设画师串
     <PresetSelect value={id} choices={choices} onChange={choose}/>
   </label>;
-  return { select, settings, id, apply: (input: ImagePrompt) => withArtistPreset(input, id, choices) };
+  return { select, settings, id, choose, apply: (input: ImagePrompt) => withArtistPreset(input, id, choices) };
 }
 
 function useChatJob(
@@ -187,20 +244,24 @@ function useChatJob(
       </div>
     </div>
   </ChatDialog>;
-  return {job,rounds,disabled,start,select,again,reviewDialog};
+  return {job,rounds,setRounds,disabled,start,select,again,reviewDialog};
 }
 
 export function ChatImageCard({ scope, text, controls, complete, note }: {
   scope: string; text: string; controls: ChatImages; complete: boolean; note?: string;
 }) {
-  const {job,rounds,disabled,start,select,again,reviewDialog} = useChatJob(
+  const [savedEdit, setSavedEdit] = useState<SavedCardEdit | undefined>(() => loadCardEdit(scope));
+  useEffect(() => {
+    setSavedEdit(loadCardEdit(scope));
+  }, [scope]);
+  const {job,rounds,setRounds,disabled,start,select,again,reviewDialog} = useChatJob(
     scope,
     controls.provider,
     controls.question,
-    undefined,
+    savedEdit?.rounds,
     { context: controls.history, digest: controls.digest, onSaved: controls.onImageUpdate },
   );
-  const preset = usePreset();
+  const preset = usePreset(savedEdit?.presetId);
   const [automatic, markAuto] = useState(false);
   let initialInput: ImagePrompt | undefined, initialPrepared: ImagePrompt | undefined, error: string | undefined;
   let guidance: Guidance | undefined;
@@ -218,7 +279,20 @@ export function ChatImageCard({ scope, text, controls, complete, note }: {
   const viewed = job.image ?? latest;
   const currentIdx = viewed ? job.items.findIndex((x) => x.id === viewed.id) : -1;
   const viewingOlder = currentIdx > 0;
+  const editActive = !!savedEdit && !viewingOlder && (!latest || savedEdit.updatedAt >= latest.created);
+  const editInput: ImagePrompt | undefined = editActive
+    ? {
+        ...(initialInput ?? {}),
+        prompt: savedEdit.prompt,
+        negative: savedEdit.negative,
+        characters: savedEdit.characters,
+        steps: savedEdit.steps ?? initialInput?.steps,
+        cfg: savedEdit.cfg ?? initialInput?.cfg,
+        cfgRescale: savedEdit.cfgRescale ?? initialInput?.cfgRescale,
+      }
+    : undefined;
   const activeInput: ImagePrompt | undefined = job.pending
+    ?? editInput
     ?? (viewed ? { ...viewed.input, negative: viewed.params.negative ?? viewed.input.negative } : undefined)
     ?? initialInput;
   let activePrepared: ImagePrompt | undefined;
@@ -241,10 +315,14 @@ export function ChatImageCard({ scope, text, controls, complete, note }: {
   }, [scope]);
   return <section className="chat-image-card" aria-label="生图卡片">
     <header><ImageIcon size={18}/> <strong>{automatic ? "自动生图" : "生图请求"}</strong>
-      {hasUpdatedPrompt && <small>{viewingOlder
+      {editActive ? <small>已编辑提示词</small> : hasUpdatedPrompt && <small>{viewingOlder
         ? `第 ${job.items.length - currentIdx} / ${job.items.length} 轮`
         : `最新提示词${job.items.length > 1 ? ` · 第 ${job.items.length} 轮` : ""}`}</small>}
       {activeInput?.characters && <small>{activeInput.characters.length} 个角色</small>}
+      {editActive && <button type="button" onClick={() => {
+        persistCardEdit(scope, undefined);
+        setSavedEdit(undefined);
+      }}>还原</button>}
       <button onClick={controls.openSettings}>生图设置</button>
     </header>
     {note && <small className="chat-guidance">{note}</small>}
@@ -266,7 +344,21 @@ export function ChatImageCard({ scope, text, controls, complete, note }: {
       <button className="image-primary" disabled={!activePrepared || disabled}
         onClick={()=>start(activePrepared)}>{rounds>1 ? "开始迭代" : job.image ? "再次生成" : "一键生成"}</button>
       <button disabled={!!job.pending} onClick={() => controls.usePrompt(activeInput?.prompt ?? text, scope + ":edit",
-        { ...activeInput, presetId: preset.id, rounds, goal:controls.question, history: controls.history, digest: controls.digest })}>编辑提示词再生成</button>
+        {
+          ...activeInput,
+          presetId: preset.id,
+          rounds,
+          goal: controls.question,
+          history: controls.history,
+          digest: controls.digest,
+          onSaveEdit: (next) => {
+            const saved: SavedCardEdit = { ...next, updatedAt: Date.now() };
+            persistCardEdit(scope, saved);
+            setSavedEdit(saved);
+            if (next.presetId !== undefined) preset.choose(next.presetId);
+            if (next.rounds !== undefined) setRounds(next.rounds);
+          },
+        })}>编辑提示词再生成</button>
     </div>}
     {!controls.enabled && <small>开启输入栏的「生图工具」后可生成新图。</small>}
     <ImagePreview job={job} compact onAttach={controls.onAttach} openSettings={controls.openSettings} refine={controls.enabled && again}/>
@@ -280,8 +372,8 @@ export function PromptImageDialog({ initial, scope, options, close, onAttach, pr
 }) {
   const [text, setText] = useState(initial);
   const [characters, setCharacters] = useState(options?.characters);
-  const { presetId, rounds, goal, history, digest, ...overrides } = options ?? {};
-  const {job,disabled,start,select,again,reviewDialog} = useChatJob(scope, provider, goal ?? text, rounds, { context: history, digest });
+  const { presetId, rounds: initialRounds, goal, history, digest, onSaveEdit, ...overrides } = options ?? {};
+  const {job,rounds,disabled,start,select,again,reviewDialog} = useChatJob(scope, provider, goal ?? text, initialRounds, { context: history, digest });
   const preset = usePreset(presetId);
   const [negative, setNegative] = useState(overrides.negative ?? preset.settings[preset.settings.provider].negative);
   const [values, setValues] = useState<Guidance>(() => {
@@ -304,12 +396,40 @@ export function PromptImageDialog({ initial, scope, options, close, onAttach, pr
       {select}
       {novel && <GuidanceFields values={values} change={patch => setValues({ ...values, ...patch })}/>}
       {error && <p role="alert" className="generation-error">{error}</p>}
-      <div className="generation-actions"><button className="image-primary" disabled={!text.trim() || characters?.some(c => !c.prompt.trim()) || disabled}
-        onClick={() => {
-          setError("");
-          try { start(preset.apply({ ...overrides, ...(novel ? values : {}), prompt: text, characters, negative })); }
-          catch (e) { setError((e as Error).message); }
-        }}>生成图片</button></div>
+      <div className="generation-actions">
+        {onSaveEdit && (
+          <button
+            type="button"
+            className="image-primary"
+            disabled={!text.trim() || characters?.some(c => !c.prompt.trim())}
+            onClick={() => {
+              setError("");
+              onSaveEdit({
+                prompt: text.trim(),
+                negative,
+                characters,
+                presetId: preset.id,
+                rounds,
+                ...(novel ? values : {}),
+              });
+              close();
+            }}
+          >
+            保存并返回
+          </button>
+        )}
+        <button
+          className={onSaveEdit ? undefined : "image-primary"}
+          disabled={!text.trim() || characters?.some(c => !c.prompt.trim()) || disabled}
+          onClick={() => {
+            setError("");
+            try { start(preset.apply({ ...overrides, ...(novel ? values : {}), prompt: text, characters, negative })); }
+            catch (e) { setError((e as Error).message); }
+          }}
+        >
+          生成图片
+        </button>
+      </div>
       <ImagePreview compact job={job} refine={again} onAttach={image => { onAttach(image); close(); }}/>
     </div>
     {reviewDialog}
